@@ -65,7 +65,8 @@ export default function AdminTab({ students, competences, fetchData }: AdminTabP
     Result: 'Vider la table des notes supprimera tous les résultats.',
     Observations: 'Vider la table des observations supprimera toutes les observations.',
     APC: 'Vider la table APC supprimera tout l’historique des séances APC enregistrées.',
-    ParentPriority: 'Vider les recommandations parents supprimera les chapitres prioritaires affichés dans le portail famille.'
+    ParentPriority: 'Vider les recommandations parents supprimera les chapitres prioritaires affichés dans le portail famille.',
+    StudentGroup: 'Vider les groupes supprimera tous les groupes d’élèves créés et leurs affectations.'
   };
 
   const requestClearTable = (tableName: string) => {
@@ -93,7 +94,8 @@ export default function AdminTab({ students, competences, fetchData }: AdminTabP
           Result: 'Notes',
           Observations: 'Observations',
           APC: 'APC',
-          ParentPriority: 'Recommandations parents'
+          ParentPriority: 'Recommandations parents',
+          StudentGroup: 'Groupes d’élèves'
         };
         setStatusMsg(`✅ Table « ${labels[tableName] || tableName} » vidée !`);
         setPendingClearTable(null);
@@ -398,6 +400,9 @@ export default function AdminTab({ students, competences, fetchData }: AdminTabP
               </button>
               <button type="button" onClick={() => requestClearTable('ParentPriority')} className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-4 py-3 rounded-xl transition-all font-bold text-xs uppercase tracking-widest flex items-center justify-center h-14 text-center">
                 Vider recommandations parents
+              </button>
+              <button type="button" onClick={() => requestClearTable('StudentGroup')} className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-4 py-3 rounded-xl transition-all font-bold text-xs uppercase tracking-widest flex items-center justify-center h-14 text-center">
+                Vider Groupes
               </button>
             </div>
         </div>

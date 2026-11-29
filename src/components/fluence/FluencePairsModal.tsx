@@ -16,7 +16,8 @@ import {
   SlidersHorizontal,
   Sparkles
 } from 'lucide-react';
-import { Student, FluenceScore, FluenceReference } from '../../types';
+import { Student, FluenceScore, FluenceReference, StudentGroup as ClassStudentGroup } from '../../types';
+import GroupExclusionBar from '../GroupExclusionBar';
 
 interface FluencePairsModalProps {
   isOpen: boolean;
@@ -24,6 +25,7 @@ interface FluencePairsModalProps {
   students: Student[];
   fluenceScores: FluenceScore[];
   fluenceReferences: FluenceReference[];
+  studentGroups?: ClassStudentGroup[];
   selectedPeriod: number;
   selectedGrade: string;
 }
@@ -50,6 +52,7 @@ export default function FluencePairsModal({
   students,
   fluenceScores,
   fluenceReferences,
+  studentGroups = [],
   selectedPeriod,
   selectedGrade
 }: FluencePairsModalProps) {
@@ -63,6 +66,7 @@ export default function FluencePairsModal({
 
   // Élèves présents cochés (toute la classe cochée par défaut)
   const [presentIds, setPresentIds] = useState<Set<string>>(new Set());
+  const [excludedGroupIds, setExcludedGroupIds] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<PairingMode>('heterogeneous');
   const [oddHandling, setOddHandling] = useState<OddHandling>('trinom');
   const [groups, setGroups] = useState<StudentGroup[]>([]);
@@ -81,6 +85,7 @@ export default function FluencePairsModal({
   useEffect(() => {
     if (isOpen) {
       setPresentIds(new Set(filteredStudents.map(s => s.id)));
+      setExcludedGroupIds(new Set());
       setGroups([]);
       setHasGenerated(false);
       setSwapSelection(null);
@@ -187,7 +192,42 @@ export default function FluencePairsModal({
     });
   };
 
+  const toggleExcludeGroup = (groupId: string) => {
+    const targetGroup = studentGroups.find(g => g.id === groupId);
+    if (!targetGroup) return;
+
+    const isCurrentlyExcluded = excludedGroupIds.has(groupId);
+    const nextExcluded = new Set(excludedGroupIds);
+    if (isCurrentlyExcluded) nextExcluded.delete(groupId);
+    else nextExcluded.add(groupId);
+
+    setExcludedGroupIds(nextExcluded);
+
+    const activePoolSet = new Set(filteredStudents.map(s => s.id));
+    const stillExcludedMembers = new Set<string>();
+    studentGroups.forEach(g => {
+      if (nextExcluded.has(g.id)) {
+        g.memberIds.forEach(id => stillExcludedMembers.add(id));
+      }
+    });
+
+    setPresentIds(prev => {
+      const next = new Set(prev);
+      if (!isCurrentlyExcluded) {
+        targetGroup.memberIds.forEach(id => next.delete(id));
+      } else {
+        targetGroup.memberIds.forEach(id => {
+          if (activePoolSet.has(id) && !stillExcludedMembers.has(id)) {
+            next.add(id);
+          }
+        });
+      }
+      return next;
+    });
+  };
+
   const selectAllClass = () => {
+    setExcludedGroupIds(new Set());
     setPresentIds(new Set(filteredStudents.map(s => s.id)));
   };
 
@@ -607,6 +647,17 @@ export default function FluencePairsModal({
                   </button>
                 </div>
               </div>
+
+              {studentGroups.length > 0 && (
+                <div className="mb-2.5">
+                  <GroupExclusionBar
+                    groups={studentGroups}
+                    excludedGroupIds={excludedGroupIds}
+                    onToggleExcludeGroup={toggleExcludeGroup}
+                    studentPoolIds={new Set(filteredStudents.map(s => s.id))}
+                  />
+                </div>
+              )}
 
               {fallbackCount > 0 && (
                 <div className="mb-2.5 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-medium text-amber-800">

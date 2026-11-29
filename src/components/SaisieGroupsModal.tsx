@@ -17,8 +17,9 @@ import {
   Sparkles,
   Info
 } from 'lucide-react';
-import { Student, Competence, Result } from '../types';
+import { Student, Competence, Result, StudentGroup as ClassStudentGroup } from '../types';
 import { getCode, getGrade, getDomain, createDomainSorter } from '../utils/helpers';
+import GroupExclusionBar from './GroupExclusionBar';
 
 interface SaisieGroupsModalProps {
   isOpen: boolean;
@@ -26,6 +27,7 @@ interface SaisieGroupsModalProps {
   students: Student[];
   competences: Competence[];
   results: Record<string, Record<number, Result>>;
+  studentGroups?: ClassStudentGroup[];
   initialGrade?: string;
   initialDomain?: string;
   initialSubDomain?: string;
@@ -61,6 +63,7 @@ export default function SaisieGroupsModal({
   students,
   competences,
   results,
+  studentGroups = [],
   initialGrade = 'all',
   initialDomain = 'all',
   initialSubDomain = 'all'
@@ -76,6 +79,7 @@ export default function SaisieGroupsModal({
   const [remainderHandling, setRemainderHandling] = useState<RemainderHandling>('adjust');
 
   const [presentIds, setPresentIds] = useState<Set<string>>(new Set());
+  const [excludedGroupIds, setExcludedGroupIds] = useState<Set<string>>(new Set());
   const [groups, setGroups] = useState<StudentGroup[]>([]);
   const [hasGenerated, setHasGenerated] = useState<boolean>(false);
   const [swapSelection, setSwapSelection] = useState<{ groupIdx: number; memberIdx: number } | null>(null);
@@ -112,6 +116,7 @@ export default function SaisieGroupsModal({
   useEffect(() => {
     if (isOpen) {
       setPresentIds(new Set(activeStudents.map(s => s.id)));
+      setExcludedGroupIds(new Set());
       setGroups([]);
       setHasGenerated(false);
       setSwapSelection(null);
@@ -390,7 +395,44 @@ export default function SaisieGroupsModal({
     });
   };
 
-  const selectAllClass = () => setPresentIds(new Set(activeStudents.map(s => s.id)));
+  const toggleExcludeGroup = (groupId: string) => {
+    const targetGroup = studentGroups.find(g => g.id === groupId);
+    if (!targetGroup) return;
+
+    const isCurrentlyExcluded = excludedGroupIds.has(groupId);
+    const nextExcluded = new Set(excludedGroupIds);
+    if (isCurrentlyExcluded) nextExcluded.delete(groupId);
+    else nextExcluded.add(groupId);
+
+    setExcludedGroupIds(nextExcluded);
+
+    const activePoolSet = new Set(activeStudents.map(s => s.id));
+    const stillExcludedMembers = new Set<string>();
+    studentGroups.forEach(g => {
+      if (nextExcluded.has(g.id)) {
+        g.memberIds.forEach(id => stillExcludedMembers.add(id));
+      }
+    });
+
+    setPresentIds(prev => {
+      const next = new Set(prev);
+      if (!isCurrentlyExcluded) {
+        targetGroup.memberIds.forEach(id => next.delete(id));
+      } else {
+        targetGroup.memberIds.forEach(id => {
+          if (activePoolSet.has(id) && !stillExcludedMembers.has(id)) {
+            next.add(id);
+          }
+        });
+      }
+      return next;
+    });
+  };
+
+  const selectAllClass = () => {
+    setExcludedGroupIds(new Set());
+    setPresentIds(new Set(activeStudents.map(s => s.id)));
+  };
   const deselectAllClass = () => setPresentIds(new Set());
 
   const generateGroups = () => {
@@ -969,6 +1011,17 @@ export default function SaisieGroupsModal({
                   </button>
                 </div>
               </div>
+
+              {studentGroups.length > 0 && (
+                <div className="mb-2.5">
+                  <GroupExclusionBar
+                    groups={studentGroups}
+                    excludedGroupIds={excludedGroupIds}
+                    onToggleExcludeGroup={toggleExcludeGroup}
+                    studentPoolIds={new Set(activeStudents.map(s => s.id))}
+                  />
+                </div>
+              )}
 
               {fallbackCount > 0 && (
                 <div className="mb-2 px-2.5 py-1 rounded-md bg-amber-50 border border-amber-200 text-[11px] font-medium text-amber-800">

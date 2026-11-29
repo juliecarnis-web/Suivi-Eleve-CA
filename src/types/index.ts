@@ -5,6 +5,7 @@ export type Student = {
   grade: string;
   isArchived: boolean;
   apc_authorized?: boolean;
+  stage_authorized?: boolean;
 };
 
 export type Competence = {
@@ -134,3 +135,41 @@ export type StudentAbsenceRecord = {
   notes?: string;
   updated_at?: string;
 };
+
+export type StudentGroupColor =
+  | 'indigo'
+  | 'emerald'
+  | 'amber'
+  | 'rose'
+  | 'sky'
+  | 'violet'
+  | 'slate';
+
+export interface StudentGroupMetadata {
+  kind?: 'schedule' | 'needs' | 'project' | 'custom';
+  scheduleNote?: string;
+  needsFilter?: {
+    grade?: string;
+    domain?: string;
+    subDomain?: string;
+    code?: string;
+    maxScore?: number;
+    crossAuthorizations?: boolean;
+    onlyApcAuthorized?: boolean;
+  };
+  [key: string]: unknown;
+}
+
+export interface StudentGroup {
+  id: string;
+  name: string;
+  description?: string;
+  color: StudentGroupColor;
+  quick_exclude: boolean;
+  is_active: boolean;
+  metadata?: StudentGroupMetadata;
+  memberIds: string[];
+  created_at?: string;
+  updated_at?: string;
+}
+

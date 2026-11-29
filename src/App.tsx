@@ -1,7 +1,7 @@
 import React, { useState, useCallback, useEffect } from 'react';
-import { BookOpen, BarChart2, Settings, Lock, Loader2, X, ShieldAlert, Activity, Layers, Sparkles, Compass, CalendarCheck } from 'lucide-react';
+import { BookOpen, BarChart2, Settings, Lock, Loader2, X, ShieldAlert, Activity, Layers, Sparkles, Compass, CalendarCheck, Users } from 'lucide-react';
 import { cn } from './utils/helpers';
-import { Student, Competence, Result, FluenceScore, FluenceReference, CurriculumItem, CurriculumResult, ApcEntry, ParentPriorityEntry, AbsenceConfig, StudentAbsenceRecord } from './types';
+import { Student, Competence, Result, FluenceScore, FluenceReference, CurriculumItem, CurriculumResult, ApcEntry, ParentPriorityEntry, AbsenceConfig, StudentAbsenceRecord, StudentGroup, StudentGroupColor, StudentGroupMetadata } from './types';
 import { createDefaultAbsenceConfig } from './utils/absences';
 
 import SaisieTab from './components/SaisieTab';
@@ -12,6 +12,7 @@ import CurriculumTab from './components/curriculum/CurriculumTab';
 import ApcTab, { ApcAssignmentDraft } from './components/ApcTab';
 import AutonomieTab from './components/AutonomieTab';
 import AbsencesTab from './components/absences/AbsencesTab';
+import GroupesTab from './components/GroupesTab';
 import ParentPage from './pages/parent';
 
 export default function App() {
@@ -45,8 +46,9 @@ export default function App() {
   const [userSettings, setUserSettings] = useState<any>(null);
   const [absenceConfigs, setAbsenceConfigs] = useState<AbsenceConfig[]>([]);
   const [studentAbsences, setStudentAbsences] = useState<StudentAbsenceRecord[]>([]);
+  const [studentGroups, setStudentGroups] = useState<StudentGroup[]>([]);
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'saisie' | 'pilotage' | 'curriculum' | 'fluence' | 'autonomie' | 'apc' | 'absences' | 'admin'>('saisie');
+  const [activeTab, setActiveTab] = useState<'saisie' | 'pilotage' | 'curriculum' | 'fluence' | 'autonomie' | 'apc' | 'absences' | 'groupes' | 'admin'>('saisie');
 
   const fetchData = useCallback(async () => {
     try {
@@ -68,6 +70,7 @@ export default function App() {
           setUserSettings(data.userSettings || null);
           setAbsenceConfigs(data.absenceConfigs || []);
           setStudentAbsences(data.studentAbsences || []);
+          setStudentGroups(data.studentGroups || []);
         } else {
           console.warn('API non disponible (HTML reçu), format vide en attendant.');
         }
@@ -337,6 +340,32 @@ export default function App() {
     }
   }, []);
 
+  const handleToggleStageAuthorization = useCallback(async (studentId: string, stageAuthorized: boolean) => {
+    setStudents(prev =>
+      prev.map(s => (s.id === studentId ? { ...s, stage_authorized: stageAuthorized } : s))
+    );
+    try {
+      const res = await fetch('/api/upsert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'student_stage_authorization',
+          studentId,
+          stageAuthorized
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Échec de mise à jour de l’autorisation Stage de réussite.');
+      }
+    } catch (err) {
+      setStudents(prev =>
+        prev.map(s => (s.id === studentId ? { ...s, stage_authorized: !stageAuthorized } : s))
+      );
+      throw err;
+    }
+  }, []);
+
   const handleSaveParentPriorities = useCallback(async (studentId: string, competenceIds: number[]) => {
     const res = await fetch('/api/upsert', {
       method: 'POST',
@@ -436,6 +465,53 @@ export default function App() {
     };
     await handleSaveAbsenceConfig(updatedCfg);
   }, [absenceConfigs, handleSaveAbsenceConfig]);
+
+  // --- HANDLERS GROUPES ---
+  const handleSaveStudentGroup = useCallback(async (payload: {
+    id?: string;
+    name: string;
+    description: string;
+    color: StudentGroupColor;
+    quick_exclude: boolean;
+    is_active: boolean;
+    metadata: StudentGroupMetadata;
+    memberIds: string[];
+  }): Promise<StudentGroup> => {
+    const res = await fetch('/api/upsert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'student_group_upsert',
+        ...payload
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success || !data.group) {
+      throw new Error(data.error || 'Échec de l’enregistrement du groupe.');
+    }
+    const savedGroup: StudentGroup = data.group;
+    setStudentGroups(prev => {
+      const next = prev.filter(g => g.id !== savedGroup.id);
+      return [...next, savedGroup].sort((a, b) => Number(b.is_active) - Number(a.is_active) || a.name.localeCompare(b.name, 'fr'));
+    });
+    return savedGroup;
+  }, []);
+
+  const handleDeleteStudentGroup = useCallback(async (groupId: string) => {
+    const res = await fetch('/api/upsert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'student_group_delete',
+        id: groupId
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || 'Échec de la suppression du groupe.');
+    }
+    setStudentGroups(prev => prev.filter(g => g.id !== groupId));
+  }, []);
 
   const upsertResult = useCallback(async (
     studentId: string,
@@ -751,6 +827,9 @@ export default function App() {
             <button onClick={() => setActiveTab('absences')} className={cn("px-3 py-2 rounded-md font-medium text-sm transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0", activeTab === 'absences' ? 'bg-indigo-600 shadow-inner text-white' : 'text-indigo-100 hover:bg-indigo-600/50')}>
               <CalendarCheck className="w-4 h-4" /> Absences
             </button>
+            <button onClick={() => setActiveTab('groupes')} className={cn("px-3 py-2 rounded-md font-medium text-sm transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0", activeTab === 'groupes' ? 'bg-indigo-600 shadow-inner text-white' : 'text-indigo-100 hover:bg-indigo-600/50')}>
+              <Users className="w-4 h-4" /> Groupes
+            </button>
             <button onClick={() => setActiveTab('admin')} className={cn("px-3 py-2 rounded-md font-medium text-sm transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0", activeTab === 'admin' ? 'bg-indigo-600 shadow-inner text-white' : 'text-indigo-100 hover:bg-indigo-600/50')}>
               <Settings className="w-4 h-4" /> Admin
             </button>
@@ -763,6 +842,7 @@ export default function App() {
           students={students}
           competences={competences}
           results={results}
+          studentGroups={studentGroups}
           isEditMode={isEditMode}
           handleToggleEditMode={handleToggleEditMode}
           toggleArchiveStudent={toggleArchiveStudent}
@@ -787,6 +867,7 @@ export default function App() {
           curriculumResults={curriculumResults}
           parentPriorities={parentPriorities}
           saveParentPriorities={handleSaveParentPriorities}
+          studentGroups={studentGroups}
         />
       )}
 
@@ -798,6 +879,7 @@ export default function App() {
           uniqueGrades={uniqueGrades}
           curriculumItems={curriculumItems}
           curriculumResults={curriculumResults}
+          studentGroups={studentGroups}
           isEditMode={isEditMode}
           handleToggleEditMode={handleToggleEditMode}
           upsertResult={upsertResult}
@@ -844,6 +926,7 @@ export default function App() {
           students={students}
           fluenceScores={fluenceScores}
           fluenceReferences={fluenceReferences}
+          studentGroups={studentGroups}
           isEditMode={isEditMode}
           handleToggleEditMode={handleToggleEditMode}
           onSaveFluenceScore={handleSaveFluenceScore}
@@ -862,6 +945,21 @@ export default function App() {
           handleToggleEditMode={handleToggleEditMode}
           onSaveAbsenceConfig={handleSaveAbsenceConfig}
           onSaveAbsenceSegment={handleSaveAbsenceSegment}
+        />
+      )}
+
+      {activeTab === 'groupes' && (
+        <GroupesTab
+          students={students}
+          competences={competences}
+          results={results}
+          studentGroups={studentGroups}
+          isEditMode={isEditMode}
+          handleToggleEditMode={handleToggleEditMode}
+          onSaveGroup={handleSaveStudentGroup}
+          onDeleteGroup={handleDeleteStudentGroup}
+          onToggleApcAuthorization={handleToggleApcAuthorization}
+          onToggleStageAuthorization={handleToggleStageAuthorization}
         />
       )}
 

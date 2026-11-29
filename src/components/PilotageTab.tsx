@@ -3,7 +3,7 @@ import { ResponsiveContainer, ComposedChart, CartesianGrid, XAxis, YAxis, Toolti
 import { Activity, Layers, BarChart2, User, Award } from 'lucide-react';
 import { cn, getCode, getGrade, getDomain, createDomainSorter, scaleScore } from '../utils/helpers';
 import { getEvaluatedCompetenceMap } from '../utils/bilanGenerator';
-import { Student, Competence, Result, FluenceScore, FluenceReference, CurriculumItem, CurriculumResult, ParentPriorityEntry } from '../types';
+import { Student, Competence, Result, FluenceScore, FluenceReference, CurriculumItem, CurriculumResult, ParentPriorityEntry, StudentGroup } from '../types';
 import PortailIndividuel from './PortailIndividuel';
 import PilotageExpertsPanel from './PilotageExpertsPanel';
 import FluenceCharts from './fluence/FluenceCharts';
@@ -23,6 +23,7 @@ interface PilotageTabProps {
   curriculumResults?: CurriculumResult[];
   parentPriorities?: ParentPriorityEntry[];
   saveParentPriorities?: (studentId: string, competenceIds: number[]) => Promise<void>;
+  studentGroups?: StudentGroup[];
 }
 
 export default function PilotageTab({
@@ -38,9 +39,11 @@ export default function PilotageTab({
   curriculumItems = [],
   curriculumResults = [],
   parentPriorities = [],
-  saveParentPriorities = async () => {}
+  saveParentPriorities = async () => {},
+  studentGroups = []
 }: PilotageTabProps) {
   const [pilotFilterGrade, setPilotFilterGrade] = useState<string>('all');
+  const [pilotFilterGroup, setPilotFilterGroup] = useState<string>('all');
   const [pilotFilterDomain, setPilotFilterDomain] = useState<string>('all');
   const [pilotFilterSubDomain, setPilotFilterSubDomain] = useState<string>('all');
   const [pilotFluencePeriod, setPilotFluencePeriod] = useState<number>(1);
@@ -50,6 +53,37 @@ export default function PilotageTab({
   const [diagFilterGrade, setDiagFilterGrade] = useState<string>('all');
   const expertsSectionRef = useRef<HTMLDivElement>(null);
   const portailSectionRef = useRef<HTMLDivElement>(null);
+
+  const activeGroups = useMemo(
+    () => studentGroups.filter(g => g.is_active),
+    [studentGroups]
+  );
+
+  const selectedGroup = useMemo(
+    () => activeGroups.find(g => g.id === pilotFilterGroup) || null,
+    [activeGroups, pilotFilterGroup]
+  );
+
+  const allGroupedMemberIds = useMemo(() => {
+    const set = new Set<string>();
+    activeGroups.forEach(g => g.memberIds.forEach(id => set.add(id)));
+    return set;
+  }, [activeGroups]);
+
+  const scopedStudents = useMemo(() => {
+    if (pilotFilterGroup === 'all') return students;
+    if (pilotFilterGroup === '__none__') {
+      return students.filter(s => !allGroupedMemberIds.has(s.id));
+    }
+    if (!selectedGroup) return students;
+    const memberSet = new Set(selectedGroup.memberIds);
+    return students.filter(s => memberSet.has(s.id));
+  }, [students, pilotFilterGroup, selectedGroup, allGroupedMemberIds]);
+
+  const scopedActiveStudents = useMemo(
+    () => scopedStudents.filter(s => !s.isArchived),
+    [scopedStudents]
+  );
 
   const evaluatedCompMap = useMemo(
     () => getEvaluatedCompetenceMap(activeStudents, competences, results),
@@ -84,7 +118,7 @@ export default function PilotageTab({
     const enhancedComps = competences.map(comp => {
       let green = 0, yellow = 0, red = 0, totalStarted = 0, sumScore = 0;
       
-      const relevantStudents = activeStudents.filter(s => s.grade === getGrade(comp));
+      const relevantStudents = scopedActiveStudents.filter(s => s.grade === getGrade(comp));
       
       let hasAnyStarted = false;
       relevantStudents.forEach(s => {
@@ -129,10 +163,10 @@ export default function PilotageTab({
     });
 
     return { pilotageData: grouped, activeComps: activeCompsCount };
-  }, [competences, activeStudents, results, pilotFilterGrade, pilotFilterDomain, pilotFilterSubDomain, evaluatedCompMap]);
+  }, [competences, scopedActiveStudents, results, pilotFilterGrade, pilotFilterDomain, pilotFilterSubDomain, evaluatedCompMap]);
 
   const diagnosticData = useMemo(() => {
-    const relevantStudents = activeStudents.filter(s => diagFilterGrade === 'all' || s.grade === diagFilterGrade);
+    const relevantStudents = scopedActiveStudents.filter(s => diagFilterGrade === 'all' || s.grade === diagFilterGrade);
     const studentsWithStock = relevantStudents.map(s => {
        return { ...s, stock: calculateStudentStock(s.id) };
     });
@@ -151,9 +185,10 @@ export default function PilotageTab({
        .sort((a, b) => b.stock - a.stock)
        .slice(0, 5);
 
+    const minScoredThreshold = pilotFilterGroup === 'all' ? 3 : 1;
     const relevantComps = competences.filter(c => diagFilterGrade === 'all' || getGrade(c) === diagFilterGrade);
     const compsWithAvg = relevantComps.map(c => {
-       const studentsForComp = activeStudents.filter(s => s.grade === getGrade(c));
+       const studentsForComp = scopedActiveStudents.filter(s => s.grade === getGrade(c));
        let sum = 0;
        let count = 0;
        studentsForComp.forEach(s => {
@@ -168,13 +203,21 @@ export default function PilotageTab({
          avg: count > 0 ? sum / count : null,
          count
        };
-    }).filter(c => c.count >= 3 && c.avg !== null && c.avg > 0);
+    }).filter(c => c.count >= minScoredThreshold && c.avg !== null && evaluatedCompMap.has(c.id));
 
     const topComps = [...compsWithAvg].sort((a, b) => (b.avg as number) - (a.avg as number)).slice(0, 3);
     const bottomComps = [...compsWithAvg].sort((a, b) => (a.avg as number) - (b.avg as number)).slice(0, 3);
 
     return { topStudents, bottomStudents, topComps, bottomComps };
-  }, [competences, activeStudents, results, diagFilterGrade]);
+  }, [competences, scopedActiveStudents, results, diagFilterGrade, pilotFilterGroup, evaluatedCompMap]);
+
+  const scopeLabel = selectedGroup
+    ? `${selectedGroup.name} (${scopedActiveStudents.length})`
+    : pilotFilterGroup === '__none__'
+      ? `Hors groupes (${scopedActiveStudents.length})`
+      : pilotFilterGrade === 'all'
+        ? 'Cohorte'
+        : pilotFilterGrade;
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
@@ -184,6 +227,18 @@ export default function PilotageTab({
           <select value={pilotFilterGrade} onChange={e => setPilotFilterGrade(e.target.value)} className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded text-sm font-medium focus:ring-2 focus:ring-indigo-500">
             <option value="all">Tous (Cohorte)</option>
             {uniqueGrades.map(g => <option key={g} value={g}>{g}</option>)}
+          </select>
+        </div>
+        <div className="flex items-center gap-2">
+          <label className="text-xs font-semibold text-slate-600 whitespace-nowrap">Groupe</label>
+          <select value={pilotFilterGroup} onChange={e => setPilotFilterGroup(e.target.value)} className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded text-sm font-medium focus:ring-2 focus:ring-indigo-500">
+            <option value="all">Toute la classe</option>
+            {activeGroups.map(g => (
+              <option key={g.id} value={g.id}>{g.name} ({g.memberIds.length})</option>
+            ))}
+            {activeGroups.length > 0 && (
+              <option value="__none__">Hors groupes</option>
+            )}
           </select>
         </div>
         <div className="w-px h-6 bg-slate-300 mx-2"></div>
@@ -235,7 +290,7 @@ export default function PilotageTab({
                       <div className="flex gap-3 items-start md:items-center flex-col md:flex-row flex-1 w-full min-w-0 max-w-full mt-2 md:mt-0">
                         <span className="text-sm font-medium text-slate-600 whitespace-nowrap pt-2 md:pt-0 shrink-0">Élèves :</span>
                         <div className="flex flex-wrap gap-2 flex-1 min-w-0 w-full">
-                            {activeStudents.filter(s => pilotFilterGrade === 'all' || s.grade === pilotFilterGrade).map(s => {
+                            {scopedActiveStudents.filter(s => pilotFilterGrade === 'all' || s.grade === pilotFilterGrade).map(s => {
                               const isSelected = selectedStudentIds.includes(s.id);
                               return (
                                   <label key={s.id} className={cn("flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs cursor-pointer whitespace-nowrap transition-colors shrink-0", isSelected ? 'bg-indigo-100 border-indigo-300 text-indigo-800' : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50')}>
@@ -264,7 +319,7 @@ export default function PilotageTab({
             {(() => {
                 let tLightGreen = 0, tMedGreen = 0, tDarkGreen = 0, tGrey = 0;
                 
-                const filteredStudentsForLifeBar = activeStudents.filter(s => pilotFilterGrade === 'all' || s.grade === pilotFilterGrade);
+                const filteredStudentsForLifeBar = scopedActiveStudents.filter(s => pilotFilterGrade === 'all' || s.grade === pilotFilterGrade);
                 const relevantComps = competences.filter(c => pilotFilterGrade === 'all' || getGrade(c) === pilotFilterGrade);
 
                 filteredStudentsForLifeBar.forEach(s => {
@@ -290,7 +345,7 @@ export default function PilotageTab({
 
                 return (
                   <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
-                      <h3 className="font-semibold text-slate-800 mb-4">Progression Annuelle (Vue globale {pilotFilterGrade === 'all' ? 'Cohorte' : pilotFilterGrade})</h3>
+                      <h3 className="font-semibold text-slate-800 mb-4">Progression Annuelle (Vue globale {scopeLabel})</h3>
                       <div className="flex h-6 rounded-full overflow-hidden shadow-inner w-full bg-slate-100">
                         {pLightGreen > 0 && <div style={{ width: `${pLightGreen}%` }} className="bg-emerald-200 h-full transition-all group relative" title={`Amorcé (< 3): ${tLightGreen} (${pLightGreen.toFixed(1)}%)`}></div>}
                         {pMedGreen > 0 && <div style={{ width: `${pMedGreen}%` }} className="bg-emerald-500 h-full transition-all group relative" title={`En cours (3-4): ${tMedGreen} (${pMedGreen.toFixed(1)}%)`}></div>}
@@ -572,7 +627,7 @@ export default function PilotageTab({
             {/* Liste filtrable des Expert(e)s par chapitre */}
             <div ref={expertsSectionRef}>
               <PilotageExpertsPanel
-                activeStudents={activeStudents}
+                activeStudents={scopedActiveStudents}
                 competences={competences}
                 results={results}
                 uniqueGrades={uniqueGrades}
@@ -584,7 +639,9 @@ export default function PilotageTab({
               <div className="px-6 py-4 border-b border-slate-200 bg-slate-900 text-white flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <BarChart2 className="w-5 h-5 text-indigo-400" />
-                  <h3 className="font-bold text-base text-white">Résultats Globaux de la Classe : Fluence & Curriculum</h3>
+                  <h3 className="font-bold text-base text-white">
+                    Résultats Globaux : Fluence & Curriculum{selectedGroup ? ` — ${selectedGroup.name}` : ''}
+                  </h3>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-slate-300 font-semibold">Période Fluence :</span>
@@ -605,10 +662,10 @@ export default function PilotageTab({
                 <div>
                   <h4 className="text-sm font-bold text-slate-800 mb-3 flex items-center gap-2">
                     <Activity className="w-4 h-4 text-indigo-600" />
-                    Vue Globale de la Classe en Fluence
+                    Vue en Fluence ({scopeLabel})
                   </h4>
                   <FluenceCharts
-                    students={students}
+                    students={scopedStudents}
                     fluenceScores={fluenceScores}
                     fluenceReferences={fluenceReferences}
                     selectedPeriod={pilotFluencePeriod}
@@ -620,10 +677,10 @@ export default function PilotageTab({
                 <div className="pt-4 border-t border-slate-200">
                   <h4 className="text-sm font-bold text-slate-800 mb-3 flex items-center gap-2">
                     <Layers className="w-4 h-4 text-indigo-600" />
-                    Positionnement de la Classe sur le Curriculum
+                    Positionnement sur le Curriculum ({scopeLabel})
                   </h4>
                   <CurriculumCharts
-                    students={students}
+                    students={scopedStudents}
                     curriculumItems={curriculumItems}
                     curriculumResults={curriculumResults}
                     selectedGrade={pilotFilterGrade}
@@ -634,7 +691,7 @@ export default function PilotageTab({
 
             <div ref={portailSectionRef}>
               <PortailIndividuel
-                activeStudents={activeStudents}
+                activeStudents={scopedActiveStudents}
                 competences={competences}
                 results={results}
                 fetchObservations={fetchObservations}
@@ -654,13 +711,17 @@ export default function PilotageTab({
                 <h2 className="text-xl font-bold text-slate-800 tracking-tight mb-4">Analyse de la cohorte</h2>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
-                      <p className="text-sm font-medium text-slate-500 mb-1">Élèves Actifs</p>
-                      <p className="text-2xl font-bold text-indigo-700">{activeStudents.length}</p>
-                      <p className="text-xs text-slate-400 mt-1">{students.length - activeStudents.length} archivés</p>
+                      <p className="text-sm font-medium text-slate-500 mb-1">
+                        {selectedGroup ? `Élèves du groupe` : 'Élèves Actifs'}
+                      </p>
+                      <p className="text-2xl font-bold text-indigo-700 tabular-nums">{scopedActiveStudents.length}</p>
+                      <p className="text-xs text-slate-400 mt-1">
+                        {selectedGroup ? `Sur ${activeStudents.length} élèves actifs` : `${students.length - activeStudents.length} archivés`}
+                      </p>
                   </div>
                   <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
                       <p className="text-sm font-medium text-slate-500 mb-1">Compétences Démarrées</p>
-                      <p className="text-2xl font-bold text-emerald-600">{activeComps}</p>
+                      <p className="text-2xl font-bold text-emerald-600 tabular-nums">{activeComps}</p>
                       <p className="text-xs text-slate-400 mt-1">Sur {competences.length} au total</p>
                   </div>
                   <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4">

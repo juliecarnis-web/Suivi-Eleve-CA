@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Power, UserX, Lock, Unlock, Users, MinusCircle, X, AlertTriangle, CheckSquare, Square } from 'lucide-react';
-import { Student, Competence, Result } from '../types';
+import { Student, Competence, Result, StudentGroup } from '../types';
 import { cn, getCode, getGrade, getDomain, getScoreColor, createDomainSorter } from '../utils/helpers';
 import SaisieGroupsModal from './SaisieGroupsModal';
 
@@ -8,6 +8,7 @@ interface SaisieTabProps {
   students: Student[];
   competences: Competence[];
   results: Record<string, Record<number, Result>>;
+  studentGroups?: StudentGroup[];
   isEditMode: boolean;
   handleToggleEditMode: () => void;
   toggleArchiveStudent: (id: string, isArchived: boolean) => void;
@@ -20,6 +21,7 @@ export default function SaisieTab({
   students,
   competences,
   results,
+  studentGroups = [],
   isEditMode,
   handleToggleEditMode,
   toggleArchiveStudent,
@@ -432,6 +434,7 @@ export default function SaisieTab({
         students={students}
         competences={competences}
         results={results}
+        studentGroups={studentGroups}
         initialGrade={filterGrade}
         initialDomain={filterDomain}
         initialSubDomain={filterSubDomain}

@@ -14,10 +14,12 @@ async function ensureTables(sql: ReturnType<typeof neon>) {
         "level" text,
         "isArchived" boolean DEFAULT false NOT NULL,
         "apc_authorized" boolean DEFAULT false NOT NULL,
+        "stage_authorized" boolean DEFAULT false NOT NULL,
         "teacher_id" varchar(100) DEFAULT 'JulieCB' NOT NULL
       );
     `;
     await sql`ALTER TABLE "Student" ADD COLUMN IF NOT EXISTS "apc_authorized" boolean DEFAULT false NOT NULL`;
+    await sql`ALTER TABLE "Student" ADD COLUMN IF NOT EXISTS "stage_authorized" boolean DEFAULT false NOT NULL`;
     await sql`
       CREATE TABLE IF NOT EXISTS "Competence" (
         "id" serial PRIMARY KEY,
@@ -228,6 +230,32 @@ async function ensureTables(sql: ReturnType<typeof neon>) {
       );
     `;
 
+    await sql`
+      CREATE TABLE IF NOT EXISTS "StudentGroup" (
+        "id" text PRIMARY KEY,
+        "name" text NOT NULL,
+        "description" text,
+        "color" text DEFAULT 'indigo' NOT NULL,
+        "quick_exclude" boolean DEFAULT true NOT NULL,
+        "is_active" boolean DEFAULT true NOT NULL,
+        "metadata" jsonb DEFAULT '{}'::jsonb NOT NULL,
+        "teacher_id" varchar(100) DEFAULT 'JulieCB' NOT NULL,
+        "created_at" timestamp with time zone DEFAULT now(),
+        "updated_at" timestamp with time zone DEFAULT now()
+      );
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS "StudentGroupMember" (
+        "id" text PRIMARY KEY,
+        "group_id" text NOT NULL,
+        "student_id" text NOT NULL,
+        "teacher_id" varchar(100) DEFAULT 'JulieCB' NOT NULL,
+        "created_at" timestamp with time zone DEFAULT now(),
+        CONSTRAINT "unique_group_student" UNIQUE("group_id", "student_id")
+      );
+    `;
+
     tablesInitialized = true;
   } catch (err) {
     console.error("Erreur d'initialisation des tables:", err);
@@ -256,7 +284,8 @@ export default async function handler(req: any, res: any) {
       const rawStudents = await sql`SELECT * FROM "Student" ORDER BY "isArchived" ASC, "lastName" ASC`;
       const students = rawStudents.map((s: any) => ({
         ...s,
-        apc_authorized: Boolean(s.apc_authorized)
+        apc_authorized: Boolean(s.apc_authorized),
+        stage_authorized: Boolean(s.stage_authorized)
       }));
       const competences = await sql`SELECT * FROM "Competence" ORDER BY id ASC`;
       const resultsRaw = await sql`SELECT * FROM "Result"`;
@@ -436,6 +465,51 @@ export default async function handler(req: any, res: any) {
         console.warn("Table StudentAbsence non lisible:", e);
       }
 
+      let studentGroups: any[] = [];
+      try {
+        const rawGroups = await sql`
+          SELECT
+            "id",
+            "name",
+            "description",
+            "color",
+            "quick_exclude",
+            "is_active",
+            "metadata",
+            "created_at",
+            "updated_at"
+          FROM "StudentGroup"
+          WHERE "teacher_id" = 'JulieCB'
+          ORDER BY "is_active" DESC, "name" ASC
+        `;
+        const rawMembers = await sql`
+          SELECT "group_id", "student_id"
+          FROM "StudentGroupMember"
+          WHERE "teacher_id" = 'JulieCB'
+        `;
+        const memberMap = new Map<string, string[]>();
+        rawMembers.forEach((m: any) => {
+          const gid = String(m.group_id);
+          const list = memberMap.get(gid) || [];
+          list.push(String(m.student_id));
+          memberMap.set(gid, list);
+        });
+        studentGroups = rawGroups.map((g: any) => ({
+          id: String(g.id),
+          name: String(g.name || ''),
+          description: typeof g.description === 'string' ? g.description : '',
+          color: typeof g.color === 'string' ? g.color : 'indigo',
+          quick_exclude: Boolean(g.quick_exclude),
+          is_active: g.is_active !== false,
+          metadata: g.metadata && typeof g.metadata === 'object' ? g.metadata : {},
+          memberIds: memberMap.get(String(g.id)) || [],
+          created_at: g.created_at,
+          updated_at: g.updated_at
+        }));
+      } catch (e) {
+        console.warn("Table StudentGroup non lisible:", e);
+      }
+
       return res.status(200).json({
         connected: true,
         students,
@@ -449,7 +523,8 @@ export default async function handler(req: any, res: any) {
         apcEntries,
         parentPriorities,
         absenceConfigs,
-        studentAbsences
+        studentAbsences,
+        studentGroups
       });
     } catch (error: any) {
       console.error("Erreur globale lors de la lecture des données:", error);
@@ -475,6 +550,10 @@ export default async function handler(req: any, res: any) {
         if (body.table === 'ParentPriority') await sql`DELETE FROM "ParentPriority" WHERE "teacher_id" = 'JulieCB'`;
         if (body.table === 'AbsenceConfig') await sql`DELETE FROM "AbsenceConfig" WHERE "teacher_id" = 'JulieCB'`;
         if (body.table === 'StudentAbsence') await sql`DELETE FROM "StudentAbsence" WHERE "teacher_id" = 'JulieCB'`;
+        if (body.table === 'StudentGroup') {
+          await sql`DELETE FROM "StudentGroupMember" WHERE "teacher_id" = 'JulieCB'`;
+          await sql`DELETE FROM "StudentGroup" WHERE "teacher_id" = 'JulieCB'`;
+        }
         return res.status(200).json({ success: true });
       }
 
@@ -524,6 +603,20 @@ export default async function handler(req: any, res: any) {
           WHERE id = ${studentId} AND "teacher_id" = 'JulieCB'
         `;
         return res.status(200).json({ success: true, studentId, apc_authorized: apcAuthorized });
+      }
+
+      if (body.type === 'student_stage_authorization') {
+        const studentId = typeof body.studentId === 'string' ? body.studentId.trim().slice(0, 120) : '';
+        if (!studentId) {
+          return res.status(400).json({ error: 'Identifiant élève manquant.' });
+        }
+        const stageAuthorized = Boolean(body.stageAuthorized);
+        await sql`
+          UPDATE "Student"
+          SET "stage_authorized" = ${stageAuthorized}
+          WHERE id = ${studentId} AND "teacher_id" = 'JulieCB'
+        `;
+        return res.status(200).json({ success: true, studentId, stage_authorized: stageAuthorized });
       }
 
       if (body.type === 'competence_bulk') {
@@ -1119,6 +1212,99 @@ export default async function handler(req: any, res: any) {
           WHERE "id" = ${recordId} AND "teacher_id" = 'JulieCB'
         `;
         return res.status(200).json({ success: true });
+      }
+
+      if (body.type === 'student_group_upsert') {
+        const rawName = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
+        if (!rawName) {
+          return res.status(400).json({ error: 'Le nom du groupe est obligatoire.' });
+        }
+
+        const allowedColors = new Set(['indigo', 'emerald', 'amber', 'rose', 'sky', 'violet', 'slate']);
+        const color = typeof body.color === 'string' && allowedColors.has(body.color) ? body.color : 'indigo';
+        const description = typeof body.description === 'string' ? body.description.trim().slice(0, 300) : '';
+        const quickExclude = body.quick_exclude !== undefined ? Boolean(body.quick_exclude) : true;
+        const isActive = body.is_active !== undefined ? Boolean(body.is_active) : true;
+
+        const rawMeta = body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+          ? body.metadata
+          : {};
+        const metadataJson = JSON.stringify(rawMeta).slice(0, 4000);
+
+        const groupId =
+          typeof body.id === 'string' && body.id.trim()
+            ? body.id.trim().slice(0, 100)
+            : `grp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+        const rawMembers = Array.isArray(body.memberIds) ? body.memberIds : [];
+        const memberIds: string[] = Array.from(
+          new Set<string>(
+            rawMembers
+              .filter((sid: unknown): sid is string => typeof sid === 'string' && sid.trim().length > 0)
+              .map((sid: string) => sid.trim().slice(0, 120))
+          )
+        ).slice(0, 200);
+
+        await sql`
+          INSERT INTO "StudentGroup" (
+            "id", "name", "description", "color", "quick_exclude", "is_active", "metadata", "teacher_id", "created_at", "updated_at"
+          )
+          VALUES (
+            ${groupId}, ${rawName}, ${description || null}, ${color}, ${quickExclude}, ${isActive}, ${metadataJson}::jsonb, 'JulieCB', NOW(), NOW()
+          )
+          ON CONFLICT ("id") DO UPDATE SET
+            "name" = EXCLUDED."name",
+            "description" = EXCLUDED."description",
+            "color" = EXCLUDED."color",
+            "quick_exclude" = EXCLUDED."quick_exclude",
+            "is_active" = EXCLUDED."is_active",
+            "metadata" = EXCLUDED."metadata",
+            "updated_at" = NOW()
+        `;
+
+        await sql`
+          DELETE FROM "StudentGroupMember"
+          WHERE "group_id" = ${groupId} AND "teacher_id" = 'JulieCB'
+        `;
+
+        for (const studentId of memberIds) {
+          const memberRowId = `gm_${groupId}_${studentId}`.slice(0, 180);
+          await sql`
+            INSERT INTO "StudentGroupMember" ("id", "group_id", "student_id", "teacher_id", "created_at")
+            VALUES (${memberRowId}, ${groupId}, ${studentId}, 'JulieCB', NOW())
+            ON CONFLICT ("group_id", "student_id") DO NOTHING
+          `;
+        }
+
+        return res.status(200).json({
+          success: true,
+          group: {
+            id: groupId,
+            name: rawName,
+            description,
+            color,
+            quick_exclude: quickExclude,
+            is_active: isActive,
+            metadata: JSON.parse(metadataJson),
+            memberIds
+          }
+        });
+      }
+
+      if (body.type === 'student_group_delete') {
+        const groupId = typeof body.id === 'string' ? body.id.trim().slice(0, 100) : '';
+        if (!groupId) {
+          return res.status(400).json({ error: 'Identifiant de groupe manquant.' });
+        }
+        await sql`
+          DELETE FROM "StudentGroupMember"
+          WHERE "group_id" = ${groupId} AND "teacher_id" = 'JulieCB'
+        `;
+        await sql`
+          DELETE FROM "StudentGroup"
+          WHERE "id" = ${groupId} AND "teacher_id" = 'JulieCB'
+        `;
+        return res.status(200).json({ success: true, id: groupId });
       }
 
     } catch (error: any) {

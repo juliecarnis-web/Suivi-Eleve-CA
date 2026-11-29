@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Student, FluenceScore, FluenceReference } from '../../types';
+import { Student, FluenceScore, FluenceReference, StudentGroup } from '../../types';
 import FluenceStatsHeader from './FluenceStatsHeader';
 import FluenceCharts from './FluenceCharts';
 import FluenceSaisieGrid from './FluenceSaisieGrid';
@@ -11,6 +11,7 @@ interface FluenceTabProps {
   students: Student[];
   fluenceScores: FluenceScore[];
   fluenceReferences: FluenceReference[];
+  studentGroups?: StudentGroup[];
   isEditMode: boolean;
   handleToggleEditMode?: () => void;
   onSaveFluenceScore: (score: FluenceScore) => Promise<void>;
@@ -22,6 +23,7 @@ export default function FluenceTab({
   students,
   fluenceScores,
   fluenceReferences,
+  studentGroups = [],
   isEditMode,
   handleToggleEditMode,
   onSaveFluenceScore,
@@ -167,6 +169,7 @@ export default function FluenceTab({
         students={students}
         fluenceScores={fluenceScores}
         fluenceReferences={fluenceReferences}
+        studentGroups={studentGroups}
         selectedPeriod={selectedPeriod}
         selectedGrade={selectedGrade}
       />

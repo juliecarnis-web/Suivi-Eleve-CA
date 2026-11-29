@@ -23,7 +23,8 @@ import {
   Competence,
   Result,
   CurriculumItem,
-  CurriculumResult
+  CurriculumResult,
+  StudentGroup
 } from '../types';
 import { cn, getDomain, getGrade, createDomainSorter } from '../utils/helpers';
 import { getEvaluatedCompetenceMap } from '../utils/bilanGenerator';
@@ -35,6 +36,7 @@ import {
 } from '../utils/autonomieRecommender';
 import AutonomieTniModal, { TniPlanItem } from './AutonomieTniModal';
 import ExpertBadge from './ExpertBadge';
+import GroupExclusionBar from './GroupExclusionBar';
 
 interface AutonomieTabProps {
   activeStudents: Student[];
@@ -43,6 +45,7 @@ interface AutonomieTabProps {
   uniqueGrades: string[];
   curriculumItems?: CurriculumItem[];
   curriculumResults?: CurriculumResult[];
+  studentGroups?: StudentGroup[];
   isEditMode: boolean;
   handleToggleEditMode: () => void;
   upsertResult: (
@@ -63,6 +66,7 @@ export default function AutonomieTab({
   uniqueGrades,
   curriculumItems = [],
   curriculumResults = [],
+  studentGroups = [],
   isEditMode,
   handleToggleEditMode,
   upsertResult
@@ -75,6 +79,7 @@ export default function AutonomieTab({
 
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [excludedGroupIds, setExcludedGroupIds] = useState<Set<string>>(new Set());
   // Seules les séquences explicitement cochées par l'enseignante apparaissent au TNI
   const [checkedByStudent, setCheckedByStudent] = useState<Record<string, CheckedSequence[]>>({});
   const [rightMode, setRightMode] = useState<'students' | 'expert_finder'>('students');
@@ -112,20 +117,53 @@ export default function AutonomieTab({
     [activeStudents, competences, results]
   );
 
+  const excludedStudentIds = useMemo(() => {
+    const set = new Set<string>();
+    studentGroups.forEach(g => {
+      if (g.is_active && excludedGroupIds.has(g.id)) {
+        g.memberIds.forEach(id => set.add(id));
+      }
+    });
+    return set;
+  }, [studentGroups, excludedGroupIds]);
+
+  const presentActiveStudents = useMemo(
+    () => activeStudents.filter(s => !excludedStudentIds.has(s.id)),
+    [activeStudents, excludedStudentIds]
+  );
+
+  const toggleExcludeGroup = (groupId: string) => {
+    const targetGroup = studentGroups.find(g => g.id === groupId);
+    if (!targetGroup) return;
+    const isCurrentlyExcluded = excludedGroupIds.has(groupId);
+    const nextExcluded = new Set(excludedGroupIds);
+    if (isCurrentlyExcluded) nextExcluded.delete(groupId);
+    else nextExcluded.add(groupId);
+    setExcludedGroupIds(nextExcluded);
+
+    if (!isCurrentlyExcluded) {
+      setSelectedIds(prev => {
+        const next = new Set(prev);
+        targetGroup.memberIds.forEach(id => next.delete(id));
+        return next;
+      });
+    }
+  };
+
   const visibleStudents = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return activeStudents
+    return presentActiveStudents
       .filter(s => gradeFilter === 'all' || s.grade === gradeFilter)
       .filter(s => {
         if (!q) return true;
         return `${s.firstName} ${s.lastName}`.toLowerCase().includes(q);
       })
       .sort((a, b) => a.lastName.localeCompare(b.lastName, 'fr') || a.firstName.localeCompare(b.firstName, 'fr'));
-  }, [activeStudents, gradeFilter, searchTerm]);
+  }, [presentActiveStudents, gradeFilter, searchTerm]);
 
   const studentQuickStats = useMemo(() => {
     const map = new Map<string, { blocking: number; solo: number }>();
-    activeStudents.forEach(s => {
+    presentActiveStudents.forEach(s => {
       let blocking = 0;
       let solo = 0;
       competences.forEach(c => {
@@ -146,21 +184,21 @@ export default function AutonomieTab({
       map.set(s.id, { blocking, solo });
     });
     return map;
-  }, [activeStudents, competences, results, evaluatedCompMap, domainFilter, subDomainFilter, soloMinScore]);
+  }, [presentActiveStudents, competences, results, evaluatedCompMap, domainFilter, subDomainFilter, soloMinScore]);
 
   const selectedStudents = useMemo(
     () =>
-      activeStudents
+      presentActiveStudents
         .filter(s => selectedIds.has(s.id))
         .sort((a, b) => a.lastName.localeCompare(b.lastName, 'fr') || a.firstName.localeCompare(b.firstName, 'fr')),
-    [activeStudents, selectedIds]
+    [presentActiveStudents, selectedIds]
   );
 
   const profiles = useMemo(
     () =>
       buildAutonomieProfiles(
         selectedStudents,
-        activeStudents,
+        presentActiveStudents,
         competences,
         results,
         curriculumItems,
@@ -174,7 +212,7 @@ export default function AutonomieTab({
       ),
     [
       selectedStudents,
-      activeStudents,
+      presentActiveStudents,
       competences,
       results,
       curriculumItems,
@@ -205,8 +243,8 @@ export default function AutonomieTab({
   }, [selectedStudents, checkedByStudent]);
 
   const studentById = useMemo(
-    () => new Map(activeStudents.map(s => [s.id, s])),
-    [activeStudents]
+    () => new Map(presentActiveStudents.map(s => [s.id, s])),
+    [presentActiveStudents]
   );
 
   const toggleStudent = (id: string) => {
@@ -263,7 +301,7 @@ export default function AutonomieTab({
 
       const base = getDefaultAutonomieAssignment(
         profile,
-        activeStudents,
+        presentActiveStudents,
         selectedIds,
         competences,
         results,
@@ -292,7 +330,7 @@ export default function AutonomieTab({
             title: ch.title
           },
           profile.student.id,
-          activeStudents,
+          presentActiveStudents,
           selectedIds,
           competences,
           results,
@@ -417,7 +455,7 @@ export default function AutonomieTab({
               title: ch.title
             },
             profile.student.id,
-            activeStudents,
+            presentActiveStudents,
             selectedIds,
             competences,
             results,
@@ -493,7 +531,7 @@ export default function AutonomieTab({
     profiles,
     checkedByStudent,
     studentById,
-    activeStudents,
+    presentActiveStudents,
     selectedIds,
     competences,
     results,
@@ -521,7 +559,7 @@ export default function AutonomieTab({
     if (!effectiveFinderLearner) return [];
     const built = buildAutonomieProfiles(
       [effectiveFinderLearner],
-      activeStudents,
+      presentActiveStudents,
       competences,
       results,
       curriculumItems,
@@ -532,7 +570,7 @@ export default function AutonomieTab({
     return built[0]?.blockingChapters || [];
   }, [
     effectiveFinderLearner,
-    activeStudents,
+    presentActiveStudents,
     competences,
     results,
     curriculumItems,
@@ -563,7 +601,7 @@ export default function AutonomieTab({
         title: effectiveFinderChapter.title
       },
       effectiveFinderLearner.id,
-      activeStudents,
+      presentActiveStudents,
       selectedIds,
       competences,
       results,
@@ -572,7 +610,7 @@ export default function AutonomieTab({
   }, [
     effectiveFinderLearner,
     effectiveFinderChapter,
-    activeStudents,
+    presentActiveStudents,
     selectedIds,
     competences,
     results,
@@ -764,7 +802,15 @@ export default function AutonomieTab({
               </div>
             </div>
 
-            <div className="p-3 border-b border-slate-100">
+            <div className="p-3 border-b border-slate-100 space-y-2.5">
+              {studentGroups.length > 0 && (
+                <GroupExclusionBar
+                  groups={studentGroups}
+                  excludedGroupIds={excludedGroupIds}
+                  onToggleExcludeGroup={toggleExcludeGroup}
+                  studentPoolIds={new Set(activeStudents.map(s => s.id))}
+                />
+              )}
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
@@ -1383,7 +1429,7 @@ export default function AutonomieTab({
                                     title: ch.title
                                   },
                                   profile.student.id,
-                                  activeStudents,
+                                  presentActiveStudents,
                                   selectedIds,
                                   competences,
                                   results,
