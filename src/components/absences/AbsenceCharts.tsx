@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   ResponsiveContainer,
   ComposedChart,
@@ -29,7 +29,11 @@ import {
   formatDateFr,
   sortSchoolGrades,
 } from '../../utils/absences';
-import { exportAbsenceReportPdf } from '../../utils/absencePdfExport';
+import {
+  exportAbsenceReportPdf,
+  PdfAlertMonthDetail,
+  PdfAlertStudentEntry,
+} from '../../utils/absencePdfExport';
 
 interface AbsenceChartsProps {
   students: Student[];
@@ -42,7 +46,29 @@ type ScopeMode = 'year' | 'period' | 'month' | 'range';
 type YearGranularity = 'month' | 'period';
 type StudentChartMode = 'monthly_peak' | 'cumulative';
 
-const MONTHLY_ALERT_THRESHOLD = 4; // Seuil légal d'alerte : 4 demi-journées par mois
+const MONTHLY_ALERT_THRESHOLD = 4; // Seuil légal DSDEN : 4 demi-journées non justifiées sur un mois
+
+const MONTHS_FR_SHORT = [
+  'janv.',
+  'févr.',
+  'mars',
+  'avr.',
+  'mai',
+  'juin',
+  'juil.',
+  'août',
+  'sept.',
+  'oct.',
+  'nov.',
+  'déc.',
+];
+
+function formatMonthKeyFr(monthKey: string): string {
+  const parts = monthKey.split('-');
+  if (parts.length !== 2) return monthKey;
+  const idx = Number(parts[1]) - 1;
+  return `${MONTHS_FR_SHORT[idx] || parts[1]} ${parts[0]}`;
+}
 
 export default function AbsenceCharts({
   students,
@@ -150,7 +176,6 @@ export default function AbsenceCharts({
   const [includeStudentDetailInCopy, setIncludeStudentDetailInCopy] = useState<boolean>(true);
   const [copiedType, setCopiedType] = useState<'tsv' | 'summary' | null>(null);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
-  const classChartRef = useRef<HTMLDivElement | null>(null);
 
   // Calcul unifié selon la cible sélectionnée
   const analysis = useMemo<{
@@ -299,10 +324,17 @@ export default function AbsenceCharts({
     [analysis.chartRows]
   );
 
-  // Calcul du pic mensuel par élève (pour détecter le seuil d'alerte de 4 ½j / mois)
+  // Calcul du pic mensuel par élève (seuil légal DSDEN : >= 4 demi-journées NON JUSTIFIÉES sur un mois)
   const studentMonthlyAlerts = useMemo(() => {
     const start = analysis.summary.startDate;
     const end = analysis.summary.endDate;
+
+    const periodsWithMonthly = new Set<number>();
+    scopedRecords.forEach((r) => {
+      if (r.school_year === config.school_year && r.month_key !== 'ALL') {
+        periodsWithMonthly.add(r.period);
+      }
+    });
 
     // Regrouper par élève puis par mois civil YYYY-MM sur la plage sélectionnée
     const byStudentMonth = new Map<
@@ -311,24 +343,29 @@ export default function AbsenceCharts({
     >();
 
     scopedRecords
-      .filter(
-        (r) =>
-          r.school_year === config.school_year &&
-          r.month_key !== 'ALL' &&
-          r.end_date >= start &&
-          r.start_date <= end
-      )
+      .filter((r) => {
+        if (r.school_year !== config.school_year) return false;
+        if (r.end_date < start || r.start_date > end) return false;
+        if (r.month_key !== 'ALL') return true;
+        // N'utiliser une saisie période globale que si aucune saisie mensuelle n'existe
+        // et si la période tient dans un seul mois civil
+        return (
+          !periodsWithMonthly.has(r.period) &&
+          r.start_date.slice(0, 7) === r.end_date.slice(0, 7)
+        );
+      })
       .forEach((r) => {
+        const mKey = r.month_key !== 'ALL' ? r.month_key : r.start_date.slice(0, 7);
         let mMap = byStudentMonth.get(r.student_id);
         if (!mMap) {
           mMap = new Map();
           byStudentMonth.set(r.student_id, mMap);
         }
-        const prev = mMap.get(r.month_key) || { absent: 0, justified: 0, unjustified: 0 };
-        const a = Number(r.absent_half_days) || 0;
-        const j = Number(r.justified_half_days) || 0;
+        const prev = mMap.get(mKey) || { absent: 0, justified: 0, unjustified: 0 };
+        const a = Math.max(0, Number(r.absent_half_days) || 0);
+        const j = Math.min(a, Math.max(0, Number(r.justified_half_days) || 0));
         const u = Math.max(0, a - j);
-        mMap.set(r.month_key, {
+        mMap.set(mKey, {
           absent: prev.absent + a,
           justified: prev.justified + j,
           unjustified: prev.unjustified + u,
@@ -343,6 +380,7 @@ export default function AbsenceCharts({
         maxMonthUnjustified: number;
         maxMonthKey: string;
         alertMonthsCount: number;
+        alertMonths: PdfAlertMonthDetail[];
         isAlert: boolean;
       }
     >();
@@ -350,42 +388,78 @@ export default function AbsenceCharts({
     byStudentMonth.forEach((mMap, studentId) => {
       let maxAbsent = 0;
       let maxJustified = 0;
-      let maxUnjustified = 0;
+      let maxUnjustified = -1;
       let maxMonthKey = '';
-      let alertMonthsCount = 0;
+      const alertMonths: PdfAlertMonthDetail[] = [];
 
       mMap.forEach((vals, mKey) => {
-        if (vals.absent >= MONTHLY_ALERT_THRESHOLD) {
-          alertMonthsCount += 1;
+        const roundedUnjust = Math.round(vals.unjustified * 10) / 10;
+        const roundedAbs = Math.round(vals.absent * 10) / 10;
+        if (roundedUnjust >= MONTHLY_ALERT_THRESHOLD) {
+          alertMonths.push({
+            monthKey: mKey,
+            monthLabel: formatMonthKeyFr(mKey),
+            unjustified: roundedUnjust,
+            absent: roundedAbs,
+          });
         }
-        if (vals.absent > maxAbsent) {
+        if (
+          vals.unjustified > maxUnjustified ||
+          (vals.unjustified === maxUnjustified && vals.absent > maxAbsent)
+        ) {
+          maxUnjustified = vals.unjustified;
           maxAbsent = vals.absent;
           maxJustified = vals.justified;
-          maxUnjustified = vals.unjustified;
           maxMonthKey = mKey;
         }
       });
 
+      alertMonths.sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+      const safeMaxUnjust = Math.max(0, Math.round(maxUnjustified * 10) / 10);
+
       result.set(studentId, {
         maxMonthAbsent: Math.round(maxAbsent * 10) / 10,
         maxMonthJustified: Math.round(maxJustified * 10) / 10,
-        maxMonthUnjustified: Math.round(maxUnjustified * 10) / 10,
+        maxMonthUnjustified: safeMaxUnjust,
         maxMonthKey,
-        alertMonthsCount,
-        isAlert: maxAbsent >= MONTHLY_ALERT_THRESHOLD,
+        alertMonthsCount: alertMonths.length,
+        alertMonths,
+        isAlert: safeMaxUnjust >= MONTHLY_ALERT_THRESHOLD,
       });
     });
 
     return result;
-  }, [records, config.school_year, analysis.summary.startDate, analysis.summary.endDate]);
+  }, [scopedRecords, config.school_year, analysis.summary.startDate, analysis.summary.endDate]);
 
-  const alertStudentsCount = useMemo(
-    () =>
-      analysis.studentSummaries.filter(
-        (s) => studentMonthlyAlerts.get(s.studentId)?.isAlert
-      ).length,
-    [analysis.studentSummaries, studentMonthlyAlerts]
-  );
+  const alertStudentsForPdf = useMemo<PdfAlertStudentEntry[]>(() => {
+    return analysis.studentSummaries
+      .map((s) => {
+        const alertInfo = studentMonthlyAlerts.get(s.studentId);
+        if (!alertInfo?.isAlert) return null;
+        return {
+          studentId: s.studentId,
+          firstName: s.firstName,
+          lastName: s.lastName,
+          grade: s.grade,
+          absentHalfDays: s.absentHalfDays,
+          justifiedHalfDays: s.justifiedHalfDays,
+          unjustifiedHalfDays: s.unjustifiedHalfDays,
+          absenceRate: s.absenceRate,
+          maxMonthKey: alertInfo.maxMonthKey,
+          maxMonthUnjustified: alertInfo.maxMonthUnjustified,
+          alertMonths: alertInfo.alertMonths,
+        };
+      })
+      .filter((item): item is PdfAlertStudentEntry => item !== null)
+      .sort(
+        (a, b) =>
+          b.maxMonthUnjustified - a.maxMonthUnjustified ||
+          b.unjustifiedHalfDays - a.unjustifiedHalfDays ||
+          a.lastName.localeCompare(b.lastName)
+      );
+  }, [analysis.studentSummaries, studentMonthlyAlerts]);
+
+  const alertStudentsCount = alertStudentsForPdf.length;
 
   const studentChartData = useMemo(() => {
     const useMonthlyValues = scopeMode === 'month' || studentChartMode === 'monthly_peak';
@@ -401,7 +475,7 @@ export default function AbsenceCharts({
           : s.unjustifiedHalfDays;
         const total = Math.round((justifiees + nonJustifiees) * 10) / 10;
         const isAlert = useMonthlyValues
-          ? total >= MONTHLY_ALERT_THRESHOLD
+          ? nonJustifiees >= MONTHLY_ALERT_THRESHOLD
           : Boolean(alertInfo?.isAlert);
 
         return {
@@ -416,7 +490,12 @@ export default function AbsenceCharts({
         };
       })
       .filter((item) => item.total > 0)
-      .sort((a, b) => b.total - a.total)
+      .sort(
+        (a, b) =>
+          Number(b.isAlert) - Number(a.isAlert) ||
+          b.nonJustifiees - a.nonJustifiees ||
+          b.total - a.total
+      )
       .slice(0, 12);
   }, [analysis.studentSummaries, studentMonthlyAlerts, scopeMode, studentChartMode]);
 
@@ -457,17 +536,28 @@ export default function AbsenceCharts({
   const handleExportPdf = async () => {
     setExportingPdf(true);
     try {
+      const useMonthlyChart = scopeMode === 'month' || studentChartMode === 'monthly_peak';
+      const studentChartSubtitle =
+        scopeMode === 'month'
+          ? 'Absences sur le mois sélectionné (seuil légal DSDEN : >= 4 ½j non justifiées)'
+          : useMonthlyChart
+            ? 'Pic mensuel maximal par élève — relance famille et alerte DSDEN à partir de 4 ½j non justifiées'
+            : 'Cumul sur la période ciblée (élèves en alerte DSDEN et plus forts volumes non justifiés en tête)';
+
       await exportAbsenceReportPdf({
         title: analysis.title,
         schoolYear: config.school_year,
         gradeLabel: targetGradeLabel,
         teacherName: config.teacher_name || 'Julie Carnis-Bréart',
         summary: analysis.summary,
-        rows: analysis.exportRows,
+        rows: analysis.chartRows,
         studentRows: analysis.studentSummaries,
+        alertStudents: alertStudentsForPdf,
         alertStudentIds,
+        studentChartItems: studentChartData,
+        studentChartSubtitle,
+        showMonthlyThresholdLine: useMonthlyChart,
         includeStudentDetail: includeStudentDetailInCopy,
-        chartContainerEl: classChartRef.current,
       });
     } catch (err) {
       console.error('Erreur export PDF:', err);
@@ -800,7 +890,7 @@ export default function AbsenceCharts({
             </div>
           </div>
 
-          <div ref={classChartRef} className="h-72 w-full">
+          <div className="h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 10 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
@@ -867,7 +957,7 @@ export default function AbsenceCharts({
             <div>
               <h3 className="text-sm font-bold text-slate-800">Graphique & suivi par élève</h3>
               <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
-                <span>Seuil d’alerte : 4 ½j / mois</span>
+                <span>Seuil DSDEN : ≥ 4 ½j non justifiées / mois</span>
                 {alertStudentsCount > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -908,15 +998,36 @@ export default function AbsenceCharts({
             )}
           </div>
 
+          {alertStudentsForPdf.length > 0 && (
+            <div className="px-4 py-2.5 bg-rose-50 border-b border-rose-200 text-xs text-rose-900 space-y-1">
+              <div className="font-bold flex items-center gap-1.5 text-rose-800">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                Relance famille & alerte DSDEN requise :
+              </div>
+              <div className="text-[11px] text-rose-800 leading-relaxed">
+                {alertStudentsForPdf
+                  .map(
+                    (al) =>
+                      `${al.lastName} ${al.firstName} (${al.alertMonths
+                        .map((m) => `${m.monthLabel} : ${String(m.unjustified).replace('.', ',')} ½j NJ`)
+                        .join(', ')})`
+                  )
+                  .join(' · ')}
+              </div>
+            </div>
+          )}
+
           <div className="p-4 border-b border-slate-200">
             {studentChartData.length > 0 ? (
               <>
-                <div className="h-52 w-full">
+                <div className={studentChartData.length > 6 ? 'h-72 w-full' : 'h-56 w-full'}>
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart
                       data={studentChartData}
                       layout="vertical"
-                      margin={{ top: 14, right: 20, left: 8, bottom: 4 }}
+                      margin={{ top: 16, right: 20, left: 8, bottom: 4 }}
+                      barGap={2}
+                      barCategoryGap="22%"
                     >
                       <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                       <XAxis
@@ -936,10 +1047,13 @@ export default function AbsenceCharts({
                         labelFormatter={(label: any, payload: any) => {
                           const item = payload?.[0]?.payload;
                           if (!item) return label;
-                          const monthTag = item.peakMonth && (scopeMode !== 'month' && studentChartMode === 'monthly_peak')
-                            ? ` (pic ${item.peakMonth})`
-                            : '';
-                          return `${label}${monthTag} — Total : ${item.total} ½j${item.isAlert ? ' · Seuil ≥ 4 ½j atteint' : ''}`;
+                          const monthTag =
+                            item.peakMonth && scopeMode !== 'month' && studentChartMode === 'monthly_peak'
+                              ? ` (pic ${formatMonthKeyFr(item.peakMonth)})`
+                              : '';
+                          return `${label}${monthTag} — ${item.nonJustifiees} NJ / ${item.justifiees} J${
+                            item.isAlert ? ' · Alerte DSDEN (≥ 4 ½j NJ)' : ''
+                          }`;
                         }}
                       />
                       {(scopeMode === 'month' || studentChartMode === 'monthly_peak') && (
@@ -949,7 +1063,7 @@ export default function AbsenceCharts({
                           strokeWidth={2}
                           strokeDasharray="4 4"
                           label={{
-                            value: 'Seuil 4 ½j',
+                            value: 'Seuil 4 ½j NJ',
                             position: 'top',
                             fill: '#DC2626',
                             fontSize: 10,
@@ -957,20 +1071,7 @@ export default function AbsenceCharts({
                           }}
                         />
                       )}
-                      <Bar dataKey="justifiees" name="Justifiées (½j)" stackId="s">
-                        {studentChartData.map((entry) => (
-                          <Cell
-                            key={`j-${entry.studentId}`}
-                            fill={entry.isAlert ? '#FB7185' : '#94A3B8'}
-                          />
-                        ))}
-                      </Bar>
-                      <Bar
-                        dataKey="nonJustifiees"
-                        name="Non justifiées (½j)"
-                        stackId="s"
-                        radius={[0, 4, 4, 0]}
-                      >
+                      <Bar dataKey="nonJustifiees" name="Non justifiées (½j)" radius={[0, 4, 4, 0]}>
                         {studentChartData.map((entry) => (
                           <Cell
                             key={`nj-${entry.studentId}`}
@@ -978,17 +1079,18 @@ export default function AbsenceCharts({
                           />
                         ))}
                       </Bar>
+                      <Bar dataKey="justifiees" name="Justifiées (½j)" fill="#94A3B8" radius={[0, 4, 4, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-sm bg-rose-600 inline-block" />
-                    Alerte (≥ 4 ½j / mois)
+                    Non justifiées ≥ 4 ½j / mois (DSDEN)
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-sm bg-amber-500 inline-block" />
-                    Sous le seuil (&lt; 4 ½j)
+                    Non justifiées (&lt; 4 ½j)
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-sm bg-slate-400 inline-block" />
@@ -998,7 +1100,7 @@ export default function AbsenceCharts({
               </>
             ) : (
               <div className="py-6 text-center text-xs text-slate-400">
-                Aucune absence enregistrée sur la sélection · La ligne d’alerte à 4 ½j/mois apparaîtra dès la première saisie.
+                Aucune absence enregistrée sur la sélection · La ligne d’alerte à 4 ½j non justifiées/mois apparaîtra dès la première saisie.
               </div>
             )}
           </div>
@@ -1008,8 +1110,8 @@ export default function AbsenceCharts({
               <thead>
                 <tr className="bg-slate-50/70 border-b border-slate-200 text-xs font-bold text-slate-600 sticky top-0">
                   <th className="py-2 px-4">Élève</th>
-                  <th className="py-2 px-3 text-right">Abs. (½j)</th>
-                  <th className="py-2 px-3 text-right">Just.</th>
+                  <th className="py-2 px-2.5 text-right">Abs. (½j)</th>
+                  <th className="py-2 px-2.5 text-right">Non just.</th>
                   <th className="py-2 px-4 text-right">Taux</th>
                 </tr>
               </thead>
@@ -1029,18 +1131,31 @@ export default function AbsenceCharts({
                           </span>
                           <span className="text-slate-400 font-normal">({st.grade})</span>
                           {isAlert && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700">
+                            <span
+                              title={alertInfo?.alertMonths
+                                .map((m) => `${m.monthLabel} : ${m.unjustified} ½j non justifiées`)
+                                .join(', ')}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700"
+                            >
                               <AlertTriangle className="w-3 h-3 shrink-0" />
-                              Seuil ≥ 4 ½j
+                              Alerte DSDEN
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-800">
+                      <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-800">
                         {String(st.absentHalfDays).replace('.', ',')}
                       </td>
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
-                        {String(st.justifiedHalfDays).replace('.', ',')}
+                      <td
+                        className={`py-2 px-2.5 text-right font-mono tabular-nums font-semibold ${
+                          isAlert
+                            ? 'text-rose-700'
+                            : st.unjustifiedHalfDays > 0
+                              ? 'text-amber-700'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {String(st.unjustifiedHalfDays).replace('.', ',')}
                       </td>
                       <td className="py-2 px-4 text-right font-mono tabular-nums font-bold">
                         <span

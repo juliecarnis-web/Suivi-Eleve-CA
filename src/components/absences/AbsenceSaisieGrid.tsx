@@ -521,7 +521,7 @@ export default function AbsenceSaisieGrid({
                     ? (aNum / activeTarget.workingHalfDays) * 100
                     : 0;
 
-                const isMonthlyAlert = entryMode === 'monthly' && aNum >= 4;
+                const isMonthlyAlert = entryMode === 'monthly' && uNum >= 4;
 
                 return (
                   <tr
@@ -541,7 +541,7 @@ export default function AbsenceSaisieGrid({
                         </span>
                         {isMonthlyAlert && (
                           <span className="text-[11px] font-bold text-rose-700">
-                            · Seuil ≥ 4 ½j
+                            · Alerte DSDEN (≥ 4 ½j non just.)
                           </span>
                         )}
                       </div>
