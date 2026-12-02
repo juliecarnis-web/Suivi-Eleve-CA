@@ -256,6 +256,18 @@ async function ensureTables(sql: ReturnType<typeof neon>) {
       );
     `;
 
+    await sql`
+      CREATE TABLE IF NOT EXISTS "AutonomieConfig" (
+        "id" text PRIMARY KEY,
+        "excluded_domains" jsonb DEFAULT '[]'::jsonb NOT NULL,
+        "excluded_subdomains" jsonb DEFAULT '[]'::jsonb NOT NULL,
+        "teacher_id" varchar(100) DEFAULT 'JulieCB' NOT NULL,
+        "updated_at" timestamp with time zone DEFAULT now(),
+        CONSTRAINT "unique_autonomie_config_teacher" UNIQUE("teacher_id")
+      );
+    `;
+    await sql`ALTER TABLE "AutonomieConfig" ADD COLUMN IF NOT EXISTS "excluded_domains" jsonb DEFAULT '[]'::jsonb NOT NULL`;
+
     tablesInitialized = true;
   } catch (err) {
     console.error("Erreur d'initialisation des tables:", err);
@@ -510,6 +522,47 @@ export default async function handler(req: any, res: any) {
         console.warn("Table StudentGroup non lisible:", e);
       }
 
+      let autonomieConfig: { id?: string; excludedDomains: string[]; excludedSubDomains: string[]; updated_at?: string } = {
+        excludedDomains: [],
+        excludedSubDomains: []
+      };
+      try {
+        const rawAutoCfg = await sql`
+          SELECT "id", COALESCE("excluded_domains", '[]'::jsonb) as "excluded_domains", "excluded_subdomains", "updated_at"
+          FROM "AutonomieConfig"
+          WHERE "teacher_id" = 'JulieCB'
+          LIMIT 1
+        `;
+        if (rawAutoCfg[0]) {
+          const rawDomains = Array.isArray(rawAutoCfg[0].excluded_domains)
+            ? rawAutoCfg[0].excluded_domains
+            : [];
+          const rawList = Array.isArray(rawAutoCfg[0].excluded_subdomains)
+            ? rawAutoCfg[0].excluded_subdomains
+            : [];
+          autonomieConfig = {
+            id: String(rawAutoCfg[0].id),
+            excludedDomains: Array.from(
+              new Set(
+                rawDomains
+                  .filter((item: unknown): item is string => typeof item === 'string' && item.trim().length > 0)
+                  .map((item: string) => item.trim().slice(0, 120))
+              )
+            ),
+            excludedSubDomains: Array.from(
+              new Set(
+                rawList
+                  .filter((item: unknown): item is string => typeof item === 'string' && item.trim().length > 0)
+                  .map((item: string) => item.trim().slice(0, 120))
+              )
+            ),
+            updated_at: rawAutoCfg[0].updated_at
+          };
+        }
+      } catch (e) {
+        console.warn("Table AutonomieConfig non lisible:", e);
+      }
+
       return res.status(200).json({
         connected: true,
         students,
@@ -524,7 +577,8 @@ export default async function handler(req: any, res: any) {
         parentPriorities,
         absenceConfigs,
         studentAbsences,
-        studentGroups
+        studentGroups,
+        autonomieConfig
       });
     } catch (error: any) {
       console.error("Erreur globale lors de la lecture des données:", error);
@@ -1305,6 +1359,45 @@ export default async function handler(req: any, res: any) {
           WHERE "id" = ${groupId} AND "teacher_id" = 'JulieCB'
         `;
         return res.status(200).json({ success: true, id: groupId });
+      }
+
+      if (body.type === 'autonomie_config_upsert') {
+        const rawDomains = Array.isArray(body.excludedDomains) ? body.excludedDomains : [];
+        const excludedDomains: string[] = Array.from(
+          new Set<string>(
+            rawDomains
+              .filter((item: unknown): item is string => typeof item === 'string' && item.trim().length > 0)
+              .map((item: string) => item.trim().slice(0, 120))
+          )
+        ).slice(0, 100);
+
+        const rawList = Array.isArray(body.excludedSubDomains) ? body.excludedSubDomains : [];
+        const excludedSubDomains: string[] = Array.from(
+          new Set<string>(
+            rawList
+              .filter((item: unknown): item is string => typeof item === 'string' && item.trim().length > 0)
+              .map((item: string) => item.trim().slice(0, 120))
+          )
+        ).slice(0, 100);
+
+        const configId = 'auto_cfg_JulieCB';
+        await sql`
+          INSERT INTO "AutonomieConfig" ("id", "excluded_domains", "excluded_subdomains", "teacher_id", "updated_at")
+          VALUES (${configId}, ${JSON.stringify(excludedDomains)}::jsonb, ${JSON.stringify(excludedSubDomains)}::jsonb, 'JulieCB', NOW())
+          ON CONFLICT ("teacher_id") DO UPDATE SET
+            "excluded_domains" = EXCLUDED."excluded_domains",
+            "excluded_subdomains" = EXCLUDED."excluded_subdomains",
+            "updated_at" = NOW()
+        `;
+
+        return res.status(200).json({
+          success: true,
+          autonomieConfig: {
+            id: configId,
+            excludedDomains,
+            excludedSubDomains
+          }
+        });
       }
 
     } catch (error: any) {

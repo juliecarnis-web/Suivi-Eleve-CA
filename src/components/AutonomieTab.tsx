@@ -16,7 +16,9 @@ import {
   AlertCircle,
   X,
   CheckCheck,
-  Target
+  Target,
+  EyeOff,
+  ChevronDown
 } from 'lucide-react';
 import {
   Student,
@@ -26,7 +28,7 @@ import {
   CurriculumResult,
   StudentGroup
 } from '../types';
-import { cn, getDomain, getGrade, createDomainSorter } from '../utils/helpers';
+import { cn, getCode, getDomain, getGrade, createDomainSorter } from '../utils/helpers';
 import { getEvaluatedCompetenceMap } from '../utils/bilanGenerator';
 import {
   buildAutonomieProfiles,
@@ -46,6 +48,9 @@ interface AutonomieTabProps {
   curriculumItems?: CurriculumItem[];
   curriculumResults?: CurriculumResult[];
   studentGroups?: StudentGroup[];
+  excludedDomains?: string[];
+  excludedSubDomains?: string[];
+  onSaveExclusions?: (next: { excludedDomains: string[]; excludedSubDomains: string[] }) => Promise<void>;
   isEditMode: boolean;
   handleToggleEditMode: () => void;
   upsertResult: (
@@ -67,6 +72,9 @@ export default function AutonomieTab({
   curriculumItems = [],
   curriculumResults = [],
   studentGroups = [],
+  excludedDomains = [],
+  excludedSubDomains = [],
+  onSaveExclusions,
   isEditMode,
   handleToggleEditMode,
   upsertResult
@@ -76,6 +84,31 @@ export default function AutonomieTab({
   const [subDomainFilter, setSubDomainFilter] = useState<string>('all');
   const [soloMinScore, setSoloMinScore] = useState<3 | 4>(4);
   const [allowCrossGrade, setAllowCrossGrade] = useState<boolean>(false);
+
+  const [localExcludedDomains, setLocalExcludedDomains] = useState<string[]>(excludedDomains);
+  const [localExcludedSubDomains, setLocalExcludedSubDomains] = useState<string[]>(excludedSubDomains);
+  const [isExclusionPanelOpen, setIsExclusionPanelOpen] = useState<boolean>(false);
+  const [exclusionSearch, setExclusionSearch] = useState<string>('');
+  const [onlyStartedInExclusions, setOnlyStartedInExclusions] = useState<boolean>(false);
+  const [exclusionSaveError, setExclusionSaveError] = useState<string>('');
+
+  useEffect(() => {
+    setLocalExcludedDomains(excludedDomains);
+  }, [excludedDomains]);
+
+  useEffect(() => {
+    setLocalExcludedSubDomains(excludedSubDomains);
+  }, [excludedSubDomains]);
+
+  const excludedDomainSet = useMemo(
+    () => new Set(localExcludedDomains.map(s => s.trim()).filter(Boolean)),
+    [localExcludedDomains]
+  );
+
+  const excludedSubDomainSet = useMemo(
+    () => new Set(localExcludedSubDomains.map(s => s.trim()).filter(Boolean)),
+    [localExcludedSubDomains]
+  );
 
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -91,20 +124,153 @@ export default function AutonomieTab({
   const sortDomains = useMemo(() => createDomainSorter(competences), [competences]);
 
   const uniqueDomains = useMemo(
-    () => Array.from(new Set(competences.map(c => getDomain(c)).filter(Boolean))).sort(sortDomains),
-    [competences, sortDomains]
+    () =>
+      Array.from(new Set(competences.map(c => getDomain(c).trim()).filter(Boolean)))
+        .filter(d => !excludedDomainSet.has(d))
+        .sort(sortDomains),
+    [competences, sortDomains, excludedDomainSet]
   );
+
+  useEffect(() => {
+    if (domainFilter !== 'all' && !uniqueDomains.includes(domainFilter)) {
+      setDomainFilter('all');
+      setSubDomainFilter('all');
+    }
+  }, [uniqueDomains, domainFilter]);
+
+  const evaluatedCompMap = useMemo(
+    () => getEvaluatedCompetenceMap(activeStudents, competences, results),
+    [activeStudents, competences, results]
+  );
+
+  // Regroupement dynamique de tous les domaines et sous-domaines (Compétences + Curriculum)
+  const subDomainsByDomain = useMemo(() => {
+    interface SubInfo {
+      subDomain: string;
+      evaluatedCount: number;
+      totalCount: number;
+      codePrefixes: Set<string>;
+    }
+    const domainMap = new Map<string, Map<string, SubInfo>>();
+
+    const ensureEntry = (dom: string, sd: string): SubInfo => {
+      if (!domainMap.has(dom)) domainMap.set(dom, new Map());
+      const subMap = domainMap.get(dom)!;
+      if (!subMap.has(sd)) {
+        subMap.set(sd, {
+          subDomain: sd,
+          evaluatedCount: 0,
+          totalCount: 0,
+          codePrefixes: new Set()
+        });
+      }
+      return subMap.get(sd)!;
+    };
+
+    const extractPrefix = (rawCode: string): string => {
+      const trimmed = (rawCode || '').trim().toUpperCase();
+      if (!trimmed) return '';
+      const dashIdx = trimmed.indexOf('-');
+      return dashIdx > 0 ? trimmed.slice(0, dashIdx) : trimmed;
+    };
+
+    competences.forEach(c => {
+      if (gradeFilter !== 'all' && getGrade(c) !== gradeFilter) return;
+      const dom = getDomain(c).trim() || 'Sans domaine';
+      const sd = (c.subDomain || '').trim() || 'Général';
+      const info = ensureEntry(dom, sd);
+      info.totalCount++;
+      if (evaluatedCompMap.has(c.id)) {
+        info.evaluatedCount++;
+      }
+      const prefix = extractPrefix(getCode(c));
+      if (prefix) info.codePrefixes.add(prefix);
+    });
+
+    curriculumItems.forEach(item => {
+      if (gradeFilter !== 'all' && item.grade !== gradeFilter) return;
+      const dom = (item.domain || '').trim() || 'Sans domaine';
+      const sd = (item.subDomain || '').trim() || 'Général';
+      const info = ensureEntry(dom, sd);
+      info.totalCount++;
+      const prefix = extractPrefix(item.code);
+      if (prefix) info.codePrefixes.add(prefix);
+    });
+
+    return Array.from(domainMap.entries())
+      .map(([domain, subMap]) => {
+        const subDomains = Array.from(subMap.values())
+          .map(info => ({
+            subDomain: info.subDomain,
+            evaluatedCount: info.evaluatedCount,
+            totalCount: info.totalCount,
+            codePrefixes: Array.from(info.codePrefixes).sort()
+          }))
+          .sort((a, b) => {
+            if ((b.evaluatedCount > 0) !== (a.evaluatedCount > 0)) {
+              return b.evaluatedCount > 0 ? 1 : -1;
+            }
+            return a.subDomain.localeCompare(b.subDomain, 'fr');
+          });
+        const evaluatedCount = subDomains.reduce((sum, s) => sum + s.evaluatedCount, 0);
+        const totalCount = subDomains.reduce((sum, s) => sum + s.totalCount, 0);
+        return {
+          domain,
+          evaluatedCount,
+          totalCount,
+          subDomains
+        };
+      })
+      .sort((a, b) => {
+        if ((b.evaluatedCount > 0) !== (a.evaluatedCount > 0)) {
+          return b.evaluatedCount > 0 ? 1 : -1;
+        }
+        return sortDomains(a.domain, b.domain);
+      });
+  }, [competences, curriculumItems, gradeFilter, evaluatedCompMap, sortDomains]);
+
+  const filteredExclusionDomains = useMemo(() => {
+    const q = exclusionSearch.trim().toLowerCase();
+    return subDomainsByDomain
+      .map(entry => {
+        const domainMatches = !q || entry.domain.toLowerCase().includes(q);
+        const visibleSubs = entry.subDomains.filter(sd => {
+          if (onlyStartedInExclusions && sd.evaluatedCount === 0 && !excludedSubDomainSet.has(sd.subDomain) && !excludedDomainSet.has(entry.domain)) {
+            return false;
+          }
+          if (!q || domainMatches) return true;
+          return (
+            sd.subDomain.toLowerCase().includes(q) ||
+            sd.codePrefixes.some(p => p.toLowerCase().includes(q))
+          );
+        });
+        if (onlyStartedInExclusions && entry.evaluatedCount === 0 && !excludedDomainSet.has(entry.domain) && visibleSubs.length === 0) {
+          return null;
+        }
+        if (q && !domainMatches && visibleSubs.length === 0) {
+          return null;
+        }
+        return {
+          ...entry,
+          subDomains: visibleSubs
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }, [subDomainsByDomain, exclusionSearch, onlyStartedInExclusions, excludedDomainSet, excludedSubDomainSet]);
 
   const uniqueSubDomains = useMemo(() => {
     const set = new Set<string>();
     competences.forEach(c => {
       if (gradeFilter !== 'all' && getGrade(c) !== gradeFilter) return;
+      const dom = getDomain(c).trim() || 'Sans domaine';
+      if (excludedDomainSet.has(dom)) return;
       if (domainFilter !== 'all' && getDomain(c) !== domainFilter) return;
       const sd = (c.subDomain || '').trim() || 'Général';
+      if (excludedSubDomainSet.has(sd)) return;
       set.add(sd);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
-  }, [competences, gradeFilter, domainFilter]);
+  }, [competences, gradeFilter, domainFilter, excludedDomainSet, excludedSubDomainSet]);
 
   useEffect(() => {
     if (subDomainFilter !== 'all' && !uniqueSubDomains.includes(subDomainFilter)) {
@@ -112,10 +278,56 @@ export default function AutonomieTab({
     }
   }, [uniqueSubDomains, subDomainFilter]);
 
-  const evaluatedCompMap = useMemo(
-    () => getEvaluatedCompetenceMap(activeStudents, competences, results),
-    [activeStudents, competences, results]
-  );
+  const persistExclusions = async (
+    nextDomains: string[],
+    nextSubDomains: string[],
+    prevDomains: string[],
+    prevSubDomains: string[]
+  ) => {
+    setExclusionSaveError('');
+    setLocalExcludedDomains(nextDomains);
+    setLocalExcludedSubDomains(nextSubDomains);
+    if (!onSaveExclusions) return;
+    try {
+      await onSaveExclusions({
+        excludedDomains: nextDomains,
+        excludedSubDomains: nextSubDomains
+      });
+    } catch (err: any) {
+      setLocalExcludedDomains(prevDomains);
+      setLocalExcludedSubDomains(prevSubDomains);
+      setExclusionSaveError(err?.message || 'Impossible d’enregistrer les exclusions en base.');
+    }
+  };
+
+  const toggleExcludedDomain = (domain: string) => {
+    const clean = domain.trim();
+    if (!clean) return;
+    const prevD = localExcludedDomains;
+    const exists = prevD.includes(clean);
+    const nextD = exists
+      ? prevD.filter(d => d !== clean)
+      : [...prevD, clean].sort((a, b) => a.localeCompare(b, 'fr'));
+    void persistExclusions(nextD, localExcludedSubDomains, prevD, localExcludedSubDomains);
+  };
+
+  const toggleExcludedSubDomain = (subDomain: string) => {
+    const clean = subDomain.trim();
+    if (!clean) return;
+    const prevS = localExcludedSubDomains;
+    const exists = prevS.includes(clean);
+    const nextS = exists
+      ? prevS.filter(s => s !== clean)
+      : [...prevS, clean].sort((a, b) => a.localeCompare(b, 'fr'));
+    void persistExclusions(localExcludedDomains, nextS, localExcludedDomains, prevS);
+  };
+
+  const clearAllExclusions = () => {
+    if (localExcludedDomains.length === 0 && localExcludedSubDomains.length === 0) return;
+    void persistExclusions([], [], localExcludedDomains, localExcludedSubDomains);
+  };
+
+  const totalExclusionsCount = localExcludedDomains.length + localExcludedSubDomains.length;
 
   const excludedStudentIds = useMemo(() => {
     const set = new Set<string>();
@@ -169,11 +381,12 @@ export default function AutonomieTab({
       competences.forEach(c => {
         if (!evaluatedCompMap.has(c.id)) return;
         if (getGrade(c) !== s.grade) return;
+        const dom = getDomain(c).trim() || 'Sans domaine';
+        if (excludedDomainSet.has(dom)) return;
         if (domainFilter !== 'all' && getDomain(c) !== domainFilter) return;
-        if (subDomainFilter !== 'all') {
-          const sd = (c.subDomain || '').trim() || 'Général';
-          if (sd !== subDomainFilter) return;
-        }
+        const sd = (c.subDomain || '').trim() || 'Général';
+        if (excludedSubDomainSet.has(sd)) return;
+        if (subDomainFilter !== 'all' && sd !== subDomainFilter) return;
 
         const res = results[s.id]?.[c.id];
         if (!res || !res.isStarted || res.score === null || res.score === undefined) return;
@@ -184,7 +397,7 @@ export default function AutonomieTab({
       map.set(s.id, { blocking, solo });
     });
     return map;
-  }, [presentActiveStudents, competences, results, evaluatedCompMap, domainFilter, subDomainFilter, soloMinScore]);
+  }, [presentActiveStudents, competences, results, evaluatedCompMap, domainFilter, subDomainFilter, soloMinScore, excludedDomainSet, excludedSubDomainSet]);
 
   const selectedStudents = useMemo(
     () =>
@@ -206,7 +419,9 @@ export default function AutonomieTab({
         {
           domainFilter,
           subDomainFilter,
-          soloMinScore
+          soloMinScore,
+          excludedDomains: excludedDomainSet,
+          excludedSubDomains: excludedSubDomainSet
         },
         evaluatedCompMap
       ),
@@ -220,15 +435,24 @@ export default function AutonomieTab({
       domainFilter,
       subDomainFilter,
       soloMinScore,
+      excludedDomainSet,
+      excludedSubDomainSet,
       evaluatedCompMap
     ]
   );
 
-  // Comptage de sollicitation des expert(e)s sur les séquences cochées
+  const isSequenceExcluded = (item: CheckedSequence) => {
+    if (item.mode === 'expert_helper') return false;
+    const dom = (item.domain || '').trim() || 'Sans domaine';
+    const sd = (item.subDomain || '').trim() || 'Général';
+    return excludedDomainSet.has(dom) || excludedSubDomainSet.has(sd);
+  };
+
+  // Comptage de sollicitation des expert(e)s sur les séquences cochées actives
   const expertUsageMap = useMemo(() => {
     const map = new Map<string, string[]>();
     selectedStudents.forEach(st => {
-      const list = checkedByStudent[st.id] || [];
+      const list = (checkedByStudent[st.id] || []).filter(item => !isSequenceExcluded(item));
       list.forEach(item => {
         if (item.mode === 'tutor' && item.expertId) {
           const names = map.get(item.expertId) || [];
@@ -240,7 +464,7 @@ export default function AutonomieTab({
       });
     });
     return map;
-  }, [selectedStudents, checkedByStudent]);
+  }, [selectedStudents, checkedByStudent, excludedDomainSet, excludedSubDomainSet]);
 
   const studentById = useMemo(
     () => new Map(presentActiveStudents.map(s => [s.id, s])),
@@ -393,11 +617,11 @@ export default function AutonomieTab({
     setTimeout(() => setFlashMessage(''), 3000);
   };
 
-  // Seules les séquences cochées des élèves sélectionnés passent au TNI (mode "Cochés en saisie")
+  // Seules les séquences cochées (non exclues par sous-domaine) des élèves sélectionnés passent au TNI
   const tniItems: TniPlanItem[] = useMemo(() => {
     const items: TniPlanItem[] = [];
     selectedStudents.forEach(student => {
-      const checkedList = checkedByStudent[student.id] || [];
+      const checkedList = (checkedByStudent[student.id] || []).filter(item => !isSequenceExcluded(item));
       checkedList.forEach(item => {
         const expert = item.expertId ? studentById.get(item.expertId) || null : null;
         items.push({
@@ -409,7 +633,7 @@ export default function AutonomieTab({
       });
     });
     return items;
-  }, [selectedStudents, checkedByStudent, studentById]);
+  }, [selectedStudents, checkedByStudent, studentById, excludedDomainSet, excludedSubDomainSet]);
 
   // Ensemble des chapitres par ordre de priorité pour les élèves sélectionnés (mode "Par priorité")
   const priorityTniItems: TniPlanItem[] = useMemo(() => {
@@ -564,7 +788,13 @@ export default function AutonomieTab({
       results,
       curriculumItems,
       curriculumResults,
-      { domainFilter, subDomainFilter, soloMinScore },
+      {
+        domainFilter,
+        subDomainFilter,
+        soloMinScore,
+        excludedDomains: excludedDomainSet,
+        excludedSubDomains: excludedSubDomainSet
+      },
       evaluatedCompMap
     );
     return built[0]?.blockingChapters || [];
@@ -578,6 +808,8 @@ export default function AutonomieTab({
     domainFilter,
     subDomainFilter,
     soloMinScore,
+    excludedDomainSet,
+    excludedSubDomainSet,
     evaluatedCompMap
   ]);
 
@@ -658,118 +890,359 @@ export default function AutonomieTab({
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-slate-50">
-      {/* Barre de filtres en cascade + Affichage TNI */}
-      <div className="bg-white border-b border-slate-200 px-6 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <label className="text-xs font-semibold text-slate-600 whitespace-nowrap">Niveau</label>
-            <select
-              value={gradeFilter}
-              onChange={e => setGradeFilter(e.target.value)}
-              className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded text-xs font-semibold focus:ring-2 focus:ring-indigo-500 outline-none"
-            >
-              <option value="all">Tous</option>
-              {uniqueGrades.map(g => (
-                <option key={g} value={g}>{g}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <label className="text-xs font-semibold text-slate-600 whitespace-nowrap">Domaine</label>
-            <select
-              value={domainFilter}
-              onChange={e => {
-                setDomainFilter(e.target.value);
-                setSubDomainFilter('all');
-              }}
-              className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded text-xs font-semibold focus:ring-2 focus:ring-indigo-500 outline-none max-w-[200px]"
-            >
-              <option value="all">Tous les domaines</option>
-              {uniqueDomains.map(d => (
-                <option key={d} value={d}>{d}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <label className="text-xs font-semibold text-slate-600 whitespace-nowrap">Sous-domaine</label>
-            <select
-              value={subDomainFilter}
-              onChange={e => setSubDomainFilter(e.target.value)}
-              className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded text-xs font-semibold focus:ring-2 focus:ring-indigo-500 outline-none max-w-[220px]"
-            >
-              <option value="all">Tous les sous-domaines</option>
-              {uniqueSubDomains.map(sd => (
-                <option key={sd} value={sd}>{sd}</option>
-              ))}
-            </select>
-          </div>
-
-          <label
-            className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-md cursor-pointer"
-            title="Par défaut, seuls les chapitres à 4/5 sont proposés en autonomie seule (et 0–3/5 en tutorat). Cochez pour inclure aussi les 3/5 en solo."
-          >
-            <input
-              type="checkbox"
-              checked={soloMinScore === 3}
-              onChange={e => setSoloMinScore(e.target.checked ? 3 : 4)}
-              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-            />
-            <span>Inclure 3/5 en solo</span>
-          </label>
-
-          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-md cursor-pointer">
-            <input
-              type="checkbox"
-              checked={allowCrossGrade}
-              onChange={e => setAllowCrossGrade(e.target.checked)}
-              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-            />
-            <span>Expert(e)s multi-niveaux</span>
-          </label>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {selectedStudents.length > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={handlePrecheckOnePerStudent}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-white text-slate-700 border border-slate-300 hover:bg-slate-100 transition"
-                title="Pré-cocher automatiquement 1 séquence par élève non encore coché"
+      {/* Barre de filtres en cascade + Exclusion sous-domaines + Affichage TNI */}
+      <div className="bg-white border-b border-slate-200 shrink-0">
+        <div className="px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-semibold text-slate-600 whitespace-nowrap">Niveau</label>
+              <select
+                value={gradeFilter}
+                onChange={e => setGradeFilter(e.target.value)}
+                className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded text-xs font-semibold focus:ring-2 focus:ring-indigo-500 outline-none"
               >
-                <CheckCheck className="w-3.5 h-3.5 text-indigo-600" />
-                Pré-cocher 1 / élève
-              </button>
-              {tniItems.length > 0 && (
+                <option value="all">Tous</option>
+                {uniqueGrades.map(g => (
+                  <option key={g} value={g}>{g}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-semibold text-slate-600 whitespace-nowrap">Domaine</label>
+              <select
+                value={domainFilter}
+                onChange={e => {
+                  setDomainFilter(e.target.value);
+                  setSubDomainFilter('all');
+                }}
+                className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded text-xs font-semibold focus:ring-2 focus:ring-indigo-500 outline-none max-w-[200px]"
+              >
+                <option value="all">Tous les domaines</option>
+                {uniqueDomains.map(d => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-semibold text-slate-600 whitespace-nowrap">Sous-domaine</label>
+              <select
+                value={subDomainFilter}
+                onChange={e => setSubDomainFilter(e.target.value)}
+                className="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded text-xs font-semibold focus:ring-2 focus:ring-indigo-500 outline-none max-w-[220px]"
+              >
+                <option value="all">Tous les sous-domaines</option>
+                {uniqueSubDomains.map(sd => (
+                  <option key={sd} value={sd}>{sd}</option>
+                ))}
+              </select>
+            </div>
+
+            <label
+              className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-md cursor-pointer"
+              title="Par défaut, seuls les chapitres à 4/5 sont proposés en autonomie seule (et 0–3/5 en tutorat). Cochez pour inclure aussi les 3/5 en solo."
+            >
+              <input
+                type="checkbox"
+                checked={soloMinScore === 3}
+                onChange={e => setSoloMinScore(e.target.checked ? 3 : 4)}
+                className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+              />
+              <span>Inclure 3/5 en solo</span>
+            </label>
+
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 px-2.5 py-1.5 rounded-md cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowCrossGrade}
+                onChange={e => setAllowCrossGrade(e.target.checked)}
+                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span>Expert(e)s multi-niveaux</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setIsExclusionPanelOpen(v => !v)}
+              className={cn(
+                'flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-md border transition',
+                totalExclusionsCount > 0
+                  ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              )}
+              title="Cocher ou décocher les domaines ou sous-domaines à exclure du calcul d’autonomie (ex. AUTOMATISMES, POESIE / ORAL)"
+            >
+              <EyeOff className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Exclusions
+                {totalExclusionsCount > 0 ? ` (${totalExclusionsCount})` : ''}
+              </span>
+              <ChevronDown
+                className={cn('w-3.5 h-3.5 transition-transform', isExclusionPanelOpen && 'rotate-180')}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {selectedStudents.length > 0 && (
+              <>
                 <button
                   type="button"
-                  onClick={handleClearAllChecked}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-white text-slate-600 border border-slate-300 hover:bg-slate-100 transition"
+                  onClick={handlePrecheckOnePerStudent}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-white text-slate-700 border border-slate-300 hover:bg-slate-100 transition"
+                  title="Pré-cocher automatiquement 1 séquence par élève non encore coché"
                 >
-                  Tout décocher
+                  <CheckCheck className="w-3.5 h-3.5 text-indigo-600" />
+                  Pré-cocher 1 / élève
                 </button>
-              )}
-            </>
-          )}
-          <button
-            type="button"
-            onClick={() => setIsTniOpen(true)}
-            disabled={tniItems.length === 0 && priorityTniItems.length === 0}
-            title={
-              tniItems.length === 0 && priorityTniItems.length === 0
-                ? 'Sélectionnez des élèves à gauche ou cochez des séquences pour l’affichage TNI'
-                : 'Ouvrir l’affichage TNI en cartes élèves'
-            }
-            className="flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-bold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white shadow-sm transition"
-          >
-            <Monitor className="w-4 h-4" />
-            {tniItems.length > 0
-              ? `Affichage TNI (${tniItems.length})`
-              : `Affichage TNI (${selectedStudents.length} élève${selectedStudents.length > 1 ? 's' : ''})`}
-          </button>
+                {tniItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearAllChecked}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-white text-slate-600 border border-slate-300 hover:bg-slate-100 transition"
+                  >
+                    Tout décocher
+                  </button>
+                )}
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => setIsTniOpen(true)}
+              disabled={tniItems.length === 0 && priorityTniItems.length === 0}
+              title={
+                tniItems.length === 0 && priorityTniItems.length === 0
+                  ? 'Sélectionnez des élèves à gauche ou cochez des séquences pour l’affichage TNI'
+                  : 'Ouvrir l’affichage TNI en cartes élèves'
+              }
+              className="flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-bold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white shadow-sm transition"
+            >
+              <Monitor className="w-4 h-4" />
+              {tniItems.length > 0
+                ? `Affichage TNI (${tniItems.length})`
+                : `Affichage TNI (${selectedStudents.length} élève${selectedStudents.length > 1 ? 's' : ''})`}
+            </button>
+          </div>
         </div>
+
+        {/* Rappel compact des exclusions actives lorsque le panneau détaillé est fermé */}
+        {!isExclusionPanelOpen && totalExclusionsCount > 0 && (
+          <div className="px-6 py-2 bg-amber-50/70 border-t border-amber-200/80 flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-900">
+              <EyeOff className="w-3.5 h-3.5 text-amber-700" />
+              Exclus du calcul :
+            </span>
+            {localExcludedDomains.map(dom => (
+              <button
+                key={`dom_${dom}`}
+                type="button"
+                onClick={() => toggleExcludedDomain(dom)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 border border-amber-400 text-[11px] font-bold text-amber-950 hover:bg-amber-200 transition"
+                title={`Réinclure tout le domaine « ${dom} »`}
+              >
+                <span>Domaine : {dom}</span>
+                <X className="w-3 h-3 text-amber-800" />
+              </button>
+            ))}
+            {localExcludedSubDomains.map(sd => (
+              <button
+                key={`sub_${sd}`}
+                type="button"
+                onClick={() => toggleExcludedSubDomain(sd)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-amber-300 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition"
+                title={`Réinclure « ${sd} » dans l’autonomie`}
+              >
+                <span>{sd}</span>
+                <X className="w-3 h-3 text-amber-700" />
+              </button>
+            ))}
+            {totalExclusionsCount > 1 && (
+              <button
+                type="button"
+                onClick={clearAllExclusions}
+                className="text-[11px] font-semibold text-amber-800 hover:text-amber-950 underline ml-1"
+              >
+                Tout réinclure
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Panneau dépliable en flux normal pour cocher/décocher domaines et sous-domaines */}
+        {isExclusionPanelOpen && (
+          <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <EyeOff className="w-4 h-4 text-amber-700 shrink-0" />
+                <p className="text-xs font-semibold text-slate-700">
+                  Cochez un <strong>domaine</strong> entier (ex. AUTOMATISMES) ou un <strong>sous-domaine</strong> (ex. POESIE / ORAL) pour l’exclure de l’autonomie et du TNI.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={exclusionSearch}
+                    onChange={e => setExclusionSearch(e.target.value)}
+                    placeholder="Filtrer (AUTO, ORAL, POESIE...)"
+                    className="pl-7 pr-2.5 py-1 text-xs bg-white border border-slate-300 rounded-md focus:ring-2 focus:ring-indigo-500 outline-none w-52"
+                  />
+                </div>
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 px-2.5 py-1 rounded-md cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={onlyStartedInExclusions}
+                    onChange={e => setOnlyStartedInExclusions(e.target.checked)}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>Uniquement commencés</span>
+                </label>
+                {totalExclusionsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearAllExclusions}
+                    className="px-2.5 py-1 rounded text-[11px] font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 transition"
+                  >
+                    Tout réinclure ({totalExclusionsCount})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsExclusionPanelOpen(false)}
+                  className="px-2.5 py-1 rounded text-[11px] font-semibold bg-slate-800 text-white hover:bg-slate-900 transition"
+                >
+                  Fermer
+                </button>
+              </div>
+            </div>
+
+            {exclusionSaveError && (
+              <div className="text-xs font-semibold text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{exclusionSaveError}</span>
+              </div>
+            )}
+
+            {filteredExclusionDomains.length === 0 ? (
+              <p className="text-xs text-slate-500">Aucun domaine ou sous-domaine ne correspond à ce filtre.</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                {filteredExclusionDomains.map(({ domain, evaluatedCount, subDomains }) => {
+                  const isDomainExcluded = excludedDomainSet.has(domain);
+
+                  return (
+                    <div
+                      key={domain}
+                      className={cn(
+                        'border rounded-lg p-2.5 space-y-2 transition',
+                        isDomainExcluded
+                          ? 'bg-amber-50/70 border-amber-300'
+                          : 'bg-white border-slate-200'
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
+                        <button
+                          type="button"
+                          onClick={() => toggleExcludedDomain(domain)}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-left transition',
+                            isDomainExcluded ? 'text-amber-950' : 'text-slate-700 hover:text-indigo-700'
+                          )}
+                          title={
+                            isDomainExcluded
+                              ? `Réinclure tout le domaine « ${domain} »`
+                              : `Exclure tout le domaine « ${domain} »`
+                          }
+                        >
+                          {isDomainExcluded ? (
+                            <CheckSquare className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+                          ) : (
+                            <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          )}
+                          <span className={isDomainExcluded ? 'line-through decoration-amber-700/70' : ''}>
+                            {domain}
+                          </span>
+                        </button>
+                        <span
+                          className={cn(
+                            'text-[10px] font-semibold px-1.5 py-0.5 rounded tabular-nums shrink-0',
+                            evaluatedCount > 0
+                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              : 'bg-slate-100 text-slate-500'
+                          )}
+                        >
+                          {evaluatedCount > 0 ? `${evaluatedCount} ouvert${evaluatedCount > 1 ? 's' : ''}` : 'Non ouvert'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {subDomains.map(sd => {
+                          const isSubExcluded = excludedSubDomainSet.has(sd.subDomain);
+                          const isEffectiveExcluded = isDomainExcluded || isSubExcluded;
+                          const distinctCodes = sd.codePrefixes.filter(
+                            p => !sd.subDomain.toUpperCase().includes(p)
+                          );
+
+                          return (
+                            <button
+                              key={`${domain}_${sd.subDomain}`}
+                              type="button"
+                              disabled={isDomainExcluded}
+                              onClick={() => toggleExcludedSubDomain(sd.subDomain)}
+                              className={cn(
+                                'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border transition',
+                                isDomainExcluded
+                                  ? 'bg-amber-100/70 text-amber-900 border-amber-300 opacity-80 cursor-not-allowed'
+                                  : isSubExcluded
+                                    ? 'bg-amber-100 text-amber-950 border-amber-400 shadow-2xs'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                              )}
+                              title={
+                                isDomainExcluded
+                                  ? `Exclu automatiquement avec le domaine « ${domain} »`
+                                  : isSubExcluded
+                                    ? `« ${sd.subDomain} » est exclu — cliquer pour le réinclure`
+                                    : `Cliquer pour exclure « ${sd.subDomain} » (${sd.evaluatedCount} chapitre(s) ouvert(s))`
+                              }
+                            >
+                              {isEffectiveExcluded ? (
+                                <CheckSquare className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+                              ) : (
+                                <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              )}
+                              <span className={isEffectiveExcluded ? 'line-through decoration-amber-700/70' : ''}>
+                                {sd.subDomain}
+                              </span>
+                              {distinctCodes.length > 0 && (
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  {distinctCodes.slice(0, 2).join('/')}
+                                </span>
+                              )}
+                              {sd.evaluatedCount > 0 && (
+                                <span
+                                  className={cn(
+                                    'text-[10px] font-bold px-1 rounded tabular-nums',
+                                    isEffectiveExcluded
+                                      ? 'bg-amber-200/80 text-amber-900'
+                                      : 'bg-emerald-100 text-emerald-800'
+                                  )}
+                                >
+                                  {sd.evaluatedCount}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Corps principal en 2 colonnes */}
@@ -828,7 +1301,9 @@ export default function AutonomieTab({
                 const isChecked = selectedIds.has(student.id);
                 const stats = studentQuickStats.get(student.id) || { blocking: 0, solo: 0 };
                 const helpingList = expertUsageMap.get(student.id) || [];
-                const studentTniCount = (checkedByStudent[student.id] || []).length;
+                const studentTniCount = (checkedByStudent[student.id] || []).filter(
+                  item => !isSequenceExcluded(item)
+                ).length;
 
                 return (
                   <label
@@ -1195,7 +1670,8 @@ export default function AutonomieTab({
                 <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
                   {profiles.map(profile => {
                     const checkedList = checkedByStudent[profile.student.id] || [];
-                    const checkedMap = new Map(checkedList.map(item => [item.itemKey, item]));
+                    const activeCheckedList = checkedList.filter(item => !isSequenceExcluded(item));
+                    const checkedMap = new Map(activeCheckedList.map(item => [item.itemKey, item]));
                     const helpingNames = expertUsageMap.get(profile.student.id) || [];
 
                     // Séquences cochées issues éventuellement d'un autre filtre (domaine/sous-domaine)
@@ -1205,7 +1681,7 @@ export default function AutonomieTab({
                       ...profile.curriculumSuggestions.map(s => `curr_${s.item.code}`),
                       'expert_helper'
                     ]);
-                    const extraChecked = checkedList.filter(c => !visibleKeys.has(c.itemKey));
+                    const extraChecked = activeCheckedList.filter(c => !visibleKeys.has(c.itemKey));
 
                     return (
                       <div
@@ -1237,10 +1713,10 @@ export default function AutonomieTab({
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
-                            {checkedList.length > 0 ? (
+                            {activeCheckedList.length > 0 ? (
                               <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
                                 <Monitor className="w-3 h-3" />
-                                {checkedList.length} au TNI
+                                {activeCheckedList.length} au TNI
                               </span>
                             ) : (
                               <span className="text-[11px] font-semibold text-slate-400 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-md">
@@ -1713,6 +2189,8 @@ export default function AutonomieTab({
         priorityItems={priorityTniItems}
         domainLabel={domainFilter}
         subDomainLabel={subDomainFilter}
+        excludedDomains={localExcludedDomains}
+        excludedSubDomains={localExcludedSubDomains}
       />
     </div>
   );

@@ -39,6 +39,8 @@ interface AutonomieTniModalProps {
   priorityItems?: TniPlanItem[];
   domainLabel: string;
   subDomainLabel: string;
+  excludedDomains?: string[];
+  excludedSubDomains?: string[];
 }
 
 function getModeOrder(mode: AutonomieAssignment['mode']): number {
@@ -103,7 +105,9 @@ export default function AutonomieTniModal({
   items,
   priorityItems = [],
   domainLabel,
-  subDomainLabel
+  subDomainLabel,
+  excludedDomains = [],
+  excludedSubDomains = []
 }: AutonomieTniModalProps) {
   const [sourceMode, setSourceMode] = useState<TniSourceMode>(
     items.length > 0 ? 'checked' : 'priority'
@@ -142,6 +146,10 @@ export default function AutonomieTniModal({
   if (subDomainLabel !== 'all') {
     subtitleParts.push(subDomainLabel);
   }
+  const allExcludedLabels = [...excludedDomains, ...excludedSubDomains];
+  if (allExcludedLabels.length > 0) {
+    subtitleParts.push(`Hors : ${allExcludedLabels.join(', ')}`);
+  }
   subtitleParts.push(`${activeCards.length} élève${activeCards.length > 1 ? 's' : ''}`);
 
   const handleCopy = () => {
@@ -150,6 +158,7 @@ export default function AutonomieTniModal({
       domainLabel !== 'all'
         ? `Filtre : ${domainLabel}${subDomainLabel !== 'all' ? ` · ${subDomainLabel}` : ''}`
         : '',
+      allExcludedLabels.length > 0 ? `Exclusions actives : ${allExcludedLabels.join(', ')}` : '',
       sourceMode === 'checked'
         ? 'Affichage : Séquences cochées en saisie'
         : 'Affichage : Chapitres par ordre de priorité',

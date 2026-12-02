@@ -85,6 +85,8 @@ export function buildAutonomieProfiles(
     domainFilter?: string;
     subDomainFilter?: string;
     soloMinScore?: 3 | 4;
+    excludedDomains?: string[] | Set<string>;
+    excludedSubDomains?: string[] | Set<string>;
   } = {},
   precomputedEvaluatedMap?: Map<number, EvaluatedCompetenceInfo>
 ): StudentAutonomieProfile[] {
@@ -93,19 +95,34 @@ export function buildAutonomieProfiles(
   const {
     domainFilter = 'all',
     subDomainFilter = 'all',
-    soloMinScore = 4
+    soloMinScore = 4,
+    excludedDomains,
+    excludedSubDomains
   } = options;
+
+  const excludedDomainSet = new Set(
+    Array.from(excludedDomains || [])
+      .map(s => s.trim())
+      .filter(Boolean)
+  );
+
+  const excludedSubDomainSet = new Set(
+    Array.from(excludedSubDomains || [])
+      .map(s => s.trim())
+      .filter(Boolean)
+  );
 
   const evaluatedMap =
     precomputedEvaluatedMap || getEvaluatedCompetenceMap(activeStudents, competences, results);
 
   const filteredCompetences = competences.filter(c => {
     if (!evaluatedMap.has(c.id)) return false;
+    const dom = getDomain(c).trim() || 'Sans domaine';
+    if (excludedDomainSet.has(dom)) return false;
     if (domainFilter !== 'all' && getDomain(c) !== domainFilter) return false;
-    if (subDomainFilter !== 'all') {
-      const sd = (c.subDomain || '').trim() || 'Général';
-      if (sd !== subDomainFilter) return false;
-    }
+    const sd = (c.subDomain || '').trim() || 'Général';
+    if (excludedSubDomainSet.has(sd)) return false;
+    if (subDomainFilter !== 'all' && sd !== subDomainFilter) return false;
     return true;
   });
 
@@ -182,8 +199,12 @@ export function buildAutonomieProfiles(
     // Pistes curriculum si tout est validé
     const gradeCurrItems = curriculumItems.filter(item => {
       if (item.grade !== student.grade) return false;
+      const dom = (item.domain || '').trim() || 'Sans domaine';
+      if (excludedDomainSet.has(dom)) return false;
       if (domainFilter !== 'all' && item.domain !== domainFilter) return false;
-      if (subDomainFilter !== 'all' && (item.subDomain || 'Général') !== subDomainFilter) return false;
+      const sd = (item.subDomain || '').trim() || 'Général';
+      if (excludedSubDomainSet.has(sd)) return false;
+      if (subDomainFilter !== 'all' && sd !== subDomainFilter) return false;
       return true;
     });
 

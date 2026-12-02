@@ -1,7 +1,7 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { BookOpen, BarChart2, Settings, Lock, Loader2, X, ShieldAlert, Activity, Layers, Sparkles, Compass, CalendarCheck, Users } from 'lucide-react';
 import { cn } from './utils/helpers';
-import { Student, Competence, Result, FluenceScore, FluenceReference, CurriculumItem, CurriculumResult, ApcEntry, ParentPriorityEntry, AbsenceConfig, StudentAbsenceRecord, StudentGroup, StudentGroupColor, StudentGroupMetadata } from './types';
+import { Student, Competence, Result, FluenceScore, FluenceReference, CurriculumItem, CurriculumResult, ApcEntry, ParentPriorityEntry, AbsenceConfig, StudentAbsenceRecord, StudentGroup, StudentGroupColor, StudentGroupMetadata, AutonomieConfig } from './types';
 import { createDefaultAbsenceConfig } from './utils/absences';
 
 import SaisieTab from './components/SaisieTab';
@@ -47,6 +47,10 @@ export default function App() {
   const [absenceConfigs, setAbsenceConfigs] = useState<AbsenceConfig[]>([]);
   const [studentAbsences, setStudentAbsences] = useState<StudentAbsenceRecord[]>([]);
   const [studentGroups, setStudentGroups] = useState<StudentGroup[]>([]);
+  const [autonomieConfig, setAutonomieConfig] = useState<AutonomieConfig>({
+    excludedDomains: [],
+    excludedSubDomains: []
+  });
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'saisie' | 'pilotage' | 'curriculum' | 'fluence' | 'autonomie' | 'apc' | 'absences' | 'groupes' | 'admin'>('saisie');
 
@@ -71,6 +75,20 @@ export default function App() {
           setAbsenceConfigs(data.absenceConfigs || []);
           setStudentAbsences(data.studentAbsences || []);
           setStudentGroups(data.studentGroups || []);
+          setAutonomieConfig(
+            data.autonomieConfig
+              ? {
+                  id: data.autonomieConfig.id,
+                  excludedDomains: Array.isArray(data.autonomieConfig.excludedDomains)
+                    ? data.autonomieConfig.excludedDomains
+                    : [],
+                  excludedSubDomains: Array.isArray(data.autonomieConfig.excludedSubDomains)
+                    ? data.autonomieConfig.excludedSubDomains
+                    : [],
+                  updated_at: data.autonomieConfig.updated_at
+                }
+              : { excludedDomains: [], excludedSubDomains: [] }
+          );
         } else {
           console.warn('API non disponible (HTML reçu), format vide en attendant.');
         }
@@ -513,6 +531,49 @@ export default function App() {
     setStudentGroups(prev => prev.filter(g => g.id !== groupId));
   }, []);
 
+  const handleSaveAutonomieExclusions = useCallback(
+    async (payload: { excludedDomains: string[]; excludedSubDomains: string[] }) => {
+      const normalizedDomains = Array.from(
+        new Set(payload.excludedDomains.map(s => s.trim()).filter(Boolean))
+      );
+      const normalizedSubDomains = Array.from(
+        new Set(payload.excludedSubDomains.map(s => s.trim()).filter(Boolean))
+      );
+      setAutonomieConfig(prev => ({
+        ...prev,
+        excludedDomains: normalizedDomains,
+        excludedSubDomains: normalizedSubDomains
+      }));
+
+      const res = await fetch('/api/upsert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'autonomie_config_upsert',
+          excludedDomains: normalizedDomains,
+          excludedSubDomains: normalizedSubDomains
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Échec de sauvegarde des exclusions.');
+      }
+      if (data.autonomieConfig) {
+        setAutonomieConfig({
+          id: data.autonomieConfig.id,
+          excludedDomains: Array.isArray(data.autonomieConfig.excludedDomains)
+            ? data.autonomieConfig.excludedDomains
+            : normalizedDomains,
+          excludedSubDomains: Array.isArray(data.autonomieConfig.excludedSubDomains)
+            ? data.autonomieConfig.excludedSubDomains
+            : normalizedSubDomains,
+          updated_at: data.autonomieConfig.updated_at
+        });
+      }
+    },
+    []
+  );
+
   const upsertResult = useCallback(async (
     studentId: string,
     competenceId: number,
@@ -880,6 +941,9 @@ export default function App() {
           curriculumItems={curriculumItems}
           curriculumResults={curriculumResults}
           studentGroups={studentGroups}
+          excludedDomains={autonomieConfig.excludedDomains}
+          excludedSubDomains={autonomieConfig.excludedSubDomains}
+          onSaveExclusions={handleSaveAutonomieExclusions}
           isEditMode={isEditMode}
           handleToggleEditMode={handleToggleEditMode}
           upsertResult={upsertResult}

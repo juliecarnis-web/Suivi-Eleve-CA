@@ -173,3 +173,9 @@ export interface StudentGroup {
   updated_at?: string;
 }
 
+export interface AutonomieConfig {
+  id?: string;
+  excludedDomains: string[];
+  excludedSubDomains: string[];
+  updated_at?: string;
+}
